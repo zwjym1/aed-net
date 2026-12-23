@@ -18,22 +18,23 @@ import { initCampusRealView } from './ui/campusRealView';
 mountCampusRiskPanel();
 const el=(id:string)=>document.getElementById(id)!;
 window.addEventListener('hashchange',()=>location.reload());
-if(location.hash==='#campus') {
-  el('studio').hidden=true;el('classic').hidden=true;
-  const campusView=el('campus-real-view');
-  campusView.hidden=false;
-  initCampusRealView(campusView);
-  el('boot-screen').classList.add('is-done');
-} else if(location.hash==='#classic'||location.hash==='#engineer') {
+if(location.hash==='#classic'||location.hash==='#engineer') {
   el('classic').hidden=false;el('studio').hidden=true;initApp();
   if(location.hash==='#engineer')el('open-engineer').click();
-} else {
+} else if(location.hash==='#studio') {
+  el('studio').hidden=false;el('classic').hidden=true;
   floatingHud(data.presets as AedPresetPayload['presets']);
   try { start(new CampusScene3D(el('stage'))); }
   catch(error){
     el('stage').innerHTML='<a href="#classic" style="position:absolute;top:50%;left:40%">三维场景无法启动，请打开原版蓝图</a>';
     console.error(error);
   }
+  el('boot-screen').classList.add('is-done');
+} else {
+  el('studio').hidden=true;el('classic').hidden=true;
+  const campusView=el('campus-real-view');
+  campusView.hidden=false;
+  initCampusRealView(campusView);
   el('boot-screen').classList.add('is-done');
 }
 
@@ -220,6 +221,7 @@ function start(scene:CampusScene3D){
   scene.onPick=id=>incident(id);scene.onDrag=()=>{next=undefined};
   choices.forEach((button,i)=>button.onclick=()=>{base=presets[i];input.value='';load()});
   document.querySelectorAll<HTMLButtonElement>('[data-demo]').forEach((b,i)=>b.onclick=()=>demo(i));
+  el('campus-full').onclick=()=>{location.hash='#campus'};
   el('layers').onclick=()=>{cancel();camera('god');view(false,!spread,550)};
   el('realistic').onclick=()=>theme(false);el('tactical').onclick=()=>theme(true);
   for(const id of modes)el(id).onclick=()=>{

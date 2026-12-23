@@ -168,6 +168,7 @@ function renderShell(parsed: CampusGeoJson, builtGraph: CampusGraph, realModel: 
         ).join("")}
       </div>
       <span class="crv-fps" id="campus-fps" title="实时渲染帧率">-- FPS</span>
+      <button type="button" id="campus-home" title="一键回到全校 169 栋俯视">回到全校</button>
       <button type="button" id="campus-mode" data-three-only aria-pressed="false" aria-keyshortcuts="T">战术 <kbd>T</kbd></button>
       <button type="button" id="campus-data" aria-expanded="false" aria-controls="campus-panel">数据与图层</button>
     </header>
@@ -772,6 +773,13 @@ function bindEvents(): void {
     scene?.togglePlan();
     activeView = threeHostElRef()?.dataset.viewMode === "top" ? "top" : "oblique";
     syncViewUi(activeView === "top");
+  };
+  hostEl.querySelector<HTMLButtonElement>("#campus-home")!.onclick = () => {
+    setPanel(false);
+    if (testing) setTesting(false);
+    selectBuilding(null);
+    setDistrict("all");
+    setView("top");
   };
   hostEl.querySelector<HTMLButtonElement>("#campus-test")!.onclick = () => setTesting(!testing);
   window.addEventListener("keydown", (event) => {

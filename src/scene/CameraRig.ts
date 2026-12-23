@@ -27,7 +27,7 @@ export function sampleRoute(path: Rescue, seconds: number, base: number) {
 }
 
 export class CameraRig {
-  readonly camera = new THREE.PerspectiveCamera(72, 1, .15, 1500);
+  readonly camera = new THREE.PerspectiveCamera(72, 1, .15, 2600);
   private last = 0;
   private previous?: Rescue;
   private yaw = new THREE.Quaternion();
