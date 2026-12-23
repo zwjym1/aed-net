@@ -12,7 +12,6 @@ import {
 import {
   createCampusRealModel,
   periodById,
-  type CampusBuildingEmergencyCard,
   type CampusRealModel,
 } from "../kernel/campusRealModel";
 import {
@@ -28,9 +27,9 @@ import {
 } from "../kernel/campusDistricts";
 import type {
   CampusMapBackend,
-  CampusMapBackendId,
   CampusRenderBackendId,
 } from "../scene/campusMapBackend";
+import { EcgMonitor } from "../components/EcgMonitor";
 import "./campusRealView.css";
 
 const CATEGORY_LABEL: Record<BuildingCategory, string> = {
@@ -53,6 +52,9 @@ let selectedBuildingId: string | null = null;
 let activeView: Campus3DViewMode = "top";
 let activeDistrict: Campus3DDistrict = "all";
 let heatVisible = true;
+let ecg: EcgMonitor | null = null;
+let testing = false;
+let previousProgress = 0;
 let parsedGeo: CampusGeoJson | null = null;
 let activeBackend: CampusRenderBackendId = "three";
 let mapBackend: CampusMapBackend | null = null;
@@ -151,34 +153,50 @@ function renderShell(parsed: CampusGeoJson, builtGraph: CampusGraph, realModel: 
   hostEl.innerHTML = `
     <header class="crv-header">
       <div class="crv-title">
-        <p class="crv-kicker">AED-NET · 本校实景</p>
-        <h1>齐鲁工业大学长清校区 · 分级高精度三维校园</h1>
-        <p class="crv-sub">真实 OSM 轮廓 ${buildings} 栋 · 3 个高精度片区 ${detailCount} 栋可进入 · 仅外观 ${blockCount} 栋 · 道路 ${roads} 条 · 候选点 ${indoorCount + outdoorCount} 个</p>
+        <strong>AED-NET</strong>
+        <h1>齐鲁工业大学 · 长清校区</h1>
       </div>
       <div class="crv-periods" role="group" aria-label="四时段风险热力切换">
         ${CAMPUS_PERIODS.map(
           (period) => `
           <button type="button" class="crv-period-btn" data-campus-period="${period.id}" aria-pressed="${period.id === activePeriod}" title="${period.label} ${period.hours} · 风险 ×${period.riskMultiplier.toFixed(1)}">
-            ${period.label.replace(" / 上课高峰", "").replace(" / 体测", "")}
-            <small>×${period.riskMultiplier.toFixed(1)}</small>
+            ${period.label.slice(0, 2)}
           </button>`,
         ).join("")}
       </div>
-      <nav class="crv-links" aria-label="视图切换">
-        <button type="button" class="crv-link" data-campus-risk-open>时空风险 MCLP →</button>
-        <a class="crv-link" href="#classic">叙事首屏</a>
-        <a class="crv-link" href="#engineer">工程师视图</a>
-      </nav>
+      <span class="crv-fps" id="campus-fps" title="实时渲染帧率">-- FPS</span>
+      <button type="button" id="campus-mode" data-three-only aria-pressed="false" aria-keyshortcuts="T">战术 <kbd>T</kbd></button>
+      <button type="button" id="campus-data" aria-expanded="false" aria-controls="campus-panel">数据与图层</button>
     </header>
     <main class="crv-main">
       <section class="crv-stage" id="crv-stage">
         <div class="campus-3d-host" id="campus-3d-host"></div>
         <div class="campus-map-host" id="campus-map-host" hidden></div>
-        <div class="crv-view-switch" role="group" aria-label="三维相机视角">
-          <button type="button" data-campus-view="top" aria-pressed="true">俯视全景</button>
-          <button type="button" data-campus-view="oblique" aria-pressed="false">斜 45°</button>
-          <button type="button" data-campus-view="ground" aria-pressed="false">贴地跟跑</button>
+        <div class="crv-dock" role="group" aria-label="校园操作">
+          <div class="crv-view-switch" role="group" aria-label="三维相机视角">
+            <button type="button" data-campus-view="top" aria-pressed="true" aria-keyshortcuts="1">主校区俯视 <kbd>1</kbd></button>
+            <button type="button" data-campus-view="oblique" aria-pressed="false" aria-keyshortcuts="2">斜 45° <kbd>2</kbd></button>
+            <button type="button" data-campus-view="ground" data-three-only aria-pressed="false" aria-keyshortcuts="3">贴地跟跑 <kbd>3</kbd></button>
+          </div>
+          <select id="campus-detail" data-three-only aria-label="校园近景">
+            <option value="">校园近景</option>
+            <option value="gate">南门与校名石（示意）</option>
+            <option value="aed">AED 设备柜（方案）</option>
+          </select>
+          <button type="button" id="campus-plan" data-three-only aria-pressed="false" title="切换平面与三维">2D / 3D</button>
+          <button type="button" id="campus-explode" data-three-only aria-pressed="false" aria-keyshortcuts="E">爆炸分层 <kbd>E</kbd></button>
+          <button type="button" id="campus-heat-toggle" aria-pressed="true">热力叠加</button>
+          <button type="button" id="campus-test" data-three-only aria-pressed="false">倒地测试</button>
         </div>
+        <section class="crv-section crv-emergency" id="campus-building-card" hidden></section>
+      </section>
+      <aside class="crv-side" id="campus-panel" aria-label="校园数据与图层" hidden>
+        <nav class="crv-links" aria-label="视图切换">
+          <button type="button" data-campus-risk-open>时空风险 MCLP →</button>
+          <a href="#classic">叙事首屏</a>
+          <a href="#engineer">工程师视图</a>
+        </nav>
+        <p class="crv-hint" id="campus-3d-hint">${DEFAULT_HINT}</p>
         <div class="crv-backend-switch" role="group" aria-label="渲染后端切换（A/B 对比）">
           <span class="crv-backend-label">渲染后端</span>
           <button type="button" data-campus-backend="three" aria-pressed="true">自建 Three.js</button>
@@ -193,14 +211,13 @@ function renderShell(parsed: CampusGeoJson, builtGraph: CampusGraph, realModel: 
           ).join("")}
         </div>
         <div class="crv-period-chip" id="campus-period-chip"></div>
-        <div class="crv-fps" id="campus-fps" title="实时渲染帧率">-- FPS</div>
+        <p>真实 OSM 轮廓 ${buildings} 栋 · 道路 ${roads} 条 · 候选点 ${indoorCount + outdoorCount} 个</p>
         <div class="crv-map-legend" aria-label="图例">
           <span><i class="crv-marker is-indoor"></i>室内候选 ${indoorCount}</span>
           <span><i class="crv-marker is-outdoor"></i>24h 室外立柱 ${outdoorCount}</span>
           <span><i class="crv-ring"></i>鲁棒入选</span>
           <span class="crv-legend-tier"><i class="crv-marker is-detail"></i>高精度可进入 ${detailCount}</span>
           <span><i class="crv-marker is-block"></i>仅外观 ${blockCount}</span>
-          <button type="button" id="campus-heat-toggle" class="crv-heat-toggle" aria-pressed="true">热力叠加</button>
           <span class="crv-legend-cats">
             <i style="background:#d2e1ee;border-color:#7e9db8"></i>教学
             <i style="background:#f0dcc1;border-color:#b28a5f"></i>宿舍
@@ -209,20 +226,6 @@ function renderShell(parsed: CampusGeoJson, builtGraph: CampusGraph, realModel: 
             <i style="background:#d9d6cc;border-color:#9b978c"></i>其他
           </span>
         </div>
-        <div class="crv-route-hud" id="campus-route-hud" hidden>
-          <div class="crv-route-title">
-            <span>贴地跟跑</span>
-            <strong id="campus-route-title"></strong>
-          </div>
-          <div class="crv-route-meta" id="campus-route-meta"></div>
-          <label class="crv-route-scrub">
-            <span>路线进度</span>
-            <input type="range" id="campus-route-scrub" min="0" max="100" value="0" aria-label="跑动路线进度" />
-          </label>
-        </div>
-        <div class="crv-hint" id="campus-3d-hint">${DEFAULT_HINT}</div>
-      </section>
-      <aside class="crv-side" aria-label="真实校园模拟与建筑应急卡">
         <section class="crv-section crv-districts-info">
           <div class="crv-section-head">
             <h2>分级精度 · 三个重点片区</h2>
@@ -285,13 +288,6 @@ function renderShell(parsed: CampusGeoJson, builtGraph: CampusGraph, realModel: 
           </table>
         </section>
 
-        <section class="crv-section crv-emergency" id="campus-building-card">
-          <div class="crv-emergency-empty">
-            <p class="crv-emergency-kicker">建筑应急卡</p>
-            <p>点击三维校园中的任意建筑，高亮该楼并显示推荐楼梯、等电梯判断、预计往返秒数与夜间锁门后的替代点位。</p>
-          </div>
-        </section>
-
         <section class="crv-section crv-heat">
           <div class="crv-section-head">
             <h2>四时段风险热力</h2>
@@ -318,6 +314,16 @@ function renderShell(parsed: CampusGeoJson, builtGraph: CampusGraph, realModel: 
           <p class="crv-foot">体块高度按 building:levels × 3.4m（视觉纵向 ×3.0 便于远观）· 数据源 OpenStreetMap via Overpass API（ODbL 1.0）· 纯前端离线、确定性计算。</p>
         </section>
       </aside>
+      <div class="crv-route-hud" id="campus-route-hud" hidden>
+        <div id="campus-ecg"></div>
+        <div class="crv-route-info">
+          <strong id="campus-route-title"></strong>
+          <div id="campus-route-meta"></div>
+          <label class="crv-route-scrub">路线进度
+            <input type="range" id="campus-route-scrub" min="0" max="100" value="0" aria-label="跑动路线进度" />
+          </label>
+        </div>
+      </div>
     </main>`;
 }
 
@@ -368,14 +374,12 @@ function renderBuildingCard(): void {
   if (!container) {
     return;
   }
+  container.hidden = !selectedBuildingId;
   if (!selectedBuildingId) {
-    container.removeAttribute("data-building-id");
-    container.removeAttribute("data-tier");
-    container.innerHTML = `
-      <div class="crv-emergency-empty">
-        <p class="crv-emergency-kicker">建筑应急卡</p>
-        <p>点击三维校园中的任意建筑，高亮该楼并显示推荐楼梯、等电梯判断、预计往返秒数与夜间锁门后的替代点位。</p>
-      </div>`;
+    delete container.dataset.buildingId;
+    delete container.dataset.tier;
+    delete container.dataset.enterable;
+    container.replaceChildren();
     return;
   }
   const card = model.cardsByPeriod[activePeriod].get(selectedBuildingId);
@@ -429,6 +433,32 @@ function renderBuildingCard(): void {
   });
 }
 
+function setPanel(open: boolean): void {
+  if (!hostEl) return;
+  hostEl.querySelector<HTMLElement>("#campus-panel")!.hidden = !open;
+  hostEl.querySelector("#campus-data")!.setAttribute("aria-expanded", String(open));
+}
+
+function setTesting(enabled: boolean): void {
+  if (!hostEl || !scene || !model) return;
+  const scenario = scene.getRouteScenario();
+  testing = enabled && Boolean(scenario);
+  const button = hostEl.querySelector<HTMLButtonElement>("#campus-test")!;
+  button.setAttribute("aria-pressed", String(testing));
+  button.textContent = testing ? "结束测试" : "倒地测试";
+  if (!testing || !scenario) {
+    ecg?.hide();
+    return;
+  }
+  setPanel(false);
+  selectBuilding(null);
+  previousProgress = 0;
+  scene.setRouteProgress(0);
+  setView("ground");
+  ecg ??= new EcgMonitor(hostEl.querySelector<HTMLElement>("#campus-ecg")!, () => {}, () => setTesting(false));
+  ecg.show(scenario.targetBuildingName, model.monteCarlo.tGoldenSec, false);
+}
+
 function renderRouteHud(): void {
   if (!hostEl || !scene) {
     return;
@@ -439,6 +469,7 @@ function renderRouteHud(): void {
   }
   const scenario = scene.getRouteScenario();
   if (!scenario || activeView !== "ground") {
+    if (testing) setTesting(false);
     hud.hidden = true;
     return;
   }
@@ -478,6 +509,9 @@ function updateBackendUi(): void {
     return;
   }
   hostEl.dataset.backend = activeBackend;
+  hostEl.querySelectorAll<HTMLButtonElement>("[data-three-only]").forEach((button) => {
+    button.disabled = activeBackend !== "three";
+  });
   hostEl.querySelectorAll<HTMLButtonElement>("[data-campus-backend]").forEach((button) => {
     button.setAttribute("aria-pressed", String(button.dataset.campusBackend === activeBackend));
   });
@@ -536,19 +570,13 @@ async function setBackend(id: CampusRenderBackendId): Promise<void> {
     threeHost.dataset.backendReady = "true";
     scene?.resume();
     updateBackendUi();
-    scene?.setViewMode(activeView);
-    syncCanvasDataset();
+    setView(activeView);
     return;
   }
 
   // 地图后端不支持贴地跟跑：从 ground 切入时先切到斜视。
   if (activeView === "ground") {
-    activeView = "oblique";
-    scene?.setViewMode("oblique");
-    hostEl.querySelectorAll<HTMLButtonElement>("[data-campus-view]").forEach((button) => {
-      button.setAttribute("aria-pressed", String(button.dataset.campusView === activeView));
-    });
-    renderRouteHud();
+    setView("oblique");
   }
 
   activeBackend = id;
@@ -558,10 +586,7 @@ async function setBackend(id: CampusRenderBackendId): Promise<void> {
   disposeMapBackend();
   mapHost.innerHTML = `<div class="campus-map-loading">正在加载 ${BACKEND_LABEL[id]} 后端与本地卫星瓦片…</div>`;
   mapHost.dataset.backendReady = "false";
-  hostEl.dataset.backend = id;
-  hostEl.querySelectorAll<HTMLButtonElement>("[data-campus-backend]").forEach((button) => {
-    button.setAttribute("aria-pressed", String(button.dataset.campusBackend === id));
-  });
+  updateBackendUi();
 
   try {
     const options = {
@@ -647,8 +672,15 @@ function setView(mode: Campus3DViewMode): void {
   if (activeBackend !== "three") {
     mapBackend?.setViewMode(mode);
   }
+  syncViewUi(false);
+}
+
+function syncViewUi(plan: boolean): void {
+  if (!hostEl) return;
+  hostEl.querySelector("#campus-plan")!.ariaPressed = String(plan);
+  hostEl.querySelector("#campus-explode")!.ariaPressed = threeHostElRef()?.dataset.exploded ?? "false";
   hostEl.querySelectorAll<HTMLButtonElement>("[data-campus-view]").forEach((button) => {
-    button.setAttribute("aria-pressed", String(button.dataset.campusView === mode));
+    button.ariaPressed = String(button.dataset.campusView === activeView);
   });
   renderRouteHud();
   syncCanvasDataset();
@@ -672,6 +704,7 @@ function setDistrict(district: Campus3DDistrict): void {
   if (!hostEl || !scene) {
     return;
   }
+  if (testing) setTesting(false);
   activeDistrict = district;
   scene.setDistrict(district);
   if (activeBackend !== "three") {
@@ -688,6 +721,7 @@ function selectBuilding(buildingId: string | null): void {
   if (!hostEl || !scene) {
     return;
   }
+  if (buildingId) setPanel(false);
   selectedBuildingId = buildingId;
   scene.setSelectedBuilding(buildingId);
   if (activeBackend !== "three") {
@@ -701,6 +735,50 @@ function bindEvents(): void {
   if (!hostEl || !scene || !model) {
     return;
   }
+  const data = hostEl.querySelector<HTMLButtonElement>("#campus-data")!;
+  data.onclick = () => setPanel(data.ariaExpanded !== "true");
+  const mode = hostEl.querySelector<HTMLButtonElement>("#campus-mode")!;
+  mode.onclick = () => {
+    const tactical = document.documentElement.dataset.visualMode !== "tactical";
+    scene?.setVisualMode(tactical ? "tactical" : "realistic");
+    mode.ariaPressed = String(tactical);
+  };
+  const detail = hostEl.querySelector<HTMLSelectElement>("#campus-detail")!;
+  detail.onchange = () => {
+    const kind = detail.value;
+    if (kind !== "gate" && kind !== "aed") return;
+    setView("oblique");
+    scene?.focusFixture(kind);
+    detail.value = "";
+  };
+  const explode = hostEl.querySelector<HTMLButtonElement>("#campus-explode")!;
+  explode.onclick = () => {
+    if (activeView === "ground") setView("oblique");
+    scene?.toggleExplode();
+    syncViewUi(false);
+  };
+  const plan = hostEl.querySelector<HTMLButtonElement>("#campus-plan")!;
+  plan.onclick = () => {
+    scene?.togglePlan();
+    activeView = threeHostElRef()?.dataset.viewMode === "top" ? "top" : "oblique";
+    syncViewUi(activeView === "top");
+  };
+  hostEl.querySelector<HTMLButtonElement>("#campus-test")!.onclick = () => setTesting(!testing);
+  window.addEventListener("keydown", (event) => {
+    if (!hostEl || hostEl.hidden || event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+    if (document.querySelector("#campus-risk-panel:not([hidden])")) return;
+    if (event.key === "Escape") {
+      if (data.ariaExpanded === "true") setPanel(false);
+      else if (selectedBuildingId) selectBuilding(null);
+      else if (testing) setTesting(false);
+      return;
+    }
+    if (event.target instanceof HTMLElement && event.target.matches("input,textarea,select,[contenteditable]")) return;
+    const key = event.key.toUpperCase();
+    if (["1", "2", "3", "T", "E"].includes(key)) {
+      hostEl.querySelector<HTMLButtonElement>(`[aria-keyshortcuts="${key}"]`)?.click();
+    }
+  });
   hostEl.querySelectorAll<HTMLButtonElement>("[data-campus-period]").forEach((button) => {
     button.addEventListener("click", () => {
       const next = button.dataset.campusPeriod as PeriodId | undefined;
@@ -736,6 +814,7 @@ function bindEvents(): void {
   const scrubber = hostEl.querySelector<HTMLInputElement>("#campus-route-scrub");
   scrubber?.addEventListener("input", () => {
     const value = Number(scrubber.value) / 100;
+    previousProgress = value;
     scene?.setRouteProgress(value, true);
   });
   const heatToggle = hostEl.querySelector<HTMLButtonElement>("#campus-heat-toggle");
@@ -770,6 +849,16 @@ function init(host: HTMLElement): void {
   }
   scene = new CampusRealScene3D(mapHost, graph, model, parsed, {
     onRouteProgress: (progress) => {
+      // 贴地相机默认循环；单次倒地测试在终点停住，保留判定和手动回看。
+      if (testing && previousProgress > 0.9 && progress < 0.1) {
+        scene?.setRouteProgress(1, true);
+        return;
+      }
+      previousProgress = progress;
+      if (testing && ecg) {
+        const scenario = scene?.getRouteScenario();
+        if (scenario) ecg.update(scenario.totalSec * progress, "单程救援", progress >= 1, false);
+      }
       const scrubber = host.querySelector<HTMLInputElement>("#campus-route-scrub");
       if (scrubber && document.activeElement !== scrubber) {
         scrubber.value = String(Math.round(progress * 100));
@@ -806,9 +895,7 @@ function init(host: HTMLElement): void {
   renderPeriodChip();
   renderBuildingCard();
   renderRouteHud();
-  scene.setPeriod(activePeriod);
-  scene.setDistrict("all");
-  scene.setViewMode("top");
+  if (activePeriod !== "morning") scene.setPeriod(activePeriod);
   updateBackendUi();
 
   const requested = new URLSearchParams(window.location.search).get("backend");

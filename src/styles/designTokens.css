@@ -1,0 +1,28 @@
+:root {
+  --surface-hud: rgb(255 248 235 / 90%);
+  --surface-hud-border: rgb(121 83 42 / 21%);
+  --surface-blur: 18px;
+  --text-primary: #33271f;
+  --text-secondary: #5d493c;
+  --text-muted: #786452;
+  --ecg-safe: #10B981;
+  --ecg-warn: #F97316;
+  --ecg-danger: #EF4444;
+  --accent-amber: #F59E0B;
+  --accent-cyan: #22D3EE;
+  --radius-card: 18px;
+  --radius-pill: 999px;
+  --hud-bottom-height: 52px;
+  --transition-mode: 700ms;
+  --hud-accent: var(--accent-amber);
+}
+
+[data-visual-mode="tactical"] {
+  --surface-hud: rgb(15 29 49 / 91%);
+  --surface-hud-border: rgb(147 197 253 / 25%);
+  --surface-blur: 22px;
+  --text-primary: #f1f7ff;
+  --text-secondary: #c3d4e8;
+  --text-muted: #9baec6;
+  --hud-accent: var(--accent-cyan);
+}

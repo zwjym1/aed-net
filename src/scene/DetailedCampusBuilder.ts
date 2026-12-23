@@ -1,10 +1,5 @@
 import * as THREE from "three";
-import type {
-  BuildingCategory,
-  CampusGraph,
-  CampusGraphNode,
-  CompiledBuilding,
-} from "../kernel/campusGraph";
+import type { BuildingCategory, CampusGraph, CampusGraphNode, CompiledBuilding } from "../kernel/campusGraph";
 import type { BuildingDetailMeta, DetailedDoorPoint } from "../kernel/campusDistricts";
 
 export type GeometryBucket = "solid" | "glass" | "interior";
@@ -319,7 +314,7 @@ function pointInRing2D(p: ScenePoint, ring: ScenePoint[]): boolean {
     const zi = ring[i].z;
     const xj = ring[j].x;
     const zj = ring[j].z;
-    if ((zi > p.z) !== (zj > p.z) && p.x < ((xj - xi) * (p.z - zi)) / (zj - zi) + xi) {
+    if (zi > p.z !== zj > p.z && p.x < ((xj - xi) * (p.z - zi)) / (zj - zi) + xi) {
       inside = !inside;
     }
   }
@@ -392,14 +387,10 @@ function appendShapeSlab(
   color: THREE.Color,
   normalY: number,
 ): void {
-  const shape = new THREE.Shape(
-    ringXZ.map((point) => new THREE.Vector2(point.x, -point.z)),
-  );
+  const shape = new THREE.Shape(ringXZ.map((point) => new THREE.Vector2(point.x, -point.z)));
   for (const hole of holes) {
     const corners = rectCorners(hole);
-    const path = new THREE.Path(
-      corners.map((point) => new THREE.Vector2(point.x, -point.z)),
-    );
+    const path = new THREE.Path(corners.map((point) => new THREE.Vector2(point.x, -point.z)));
     shape.holes.push(path);
   }
   let geometry: THREE.BufferGeometry;
@@ -423,8 +414,7 @@ function appendShapeSlab(
     }));
     // ShapeGeometry 在旋转前法线朝 +z；投影到 XZ 后按 normalY 统一绕序与法线。
     const crossY =
-      (pts[1].z - pts[0].z) * (pts[2].x - pts[0].x) -
-      (pts[1].x - pts[0].x) * (pts[2].z - pts[0].z);
+      (pts[1].z - pts[0].z) * (pts[2].x - pts[0].x) - (pts[1].x - pts[0].x) * (pts[2].z - pts[0].z);
     if ((normalY > 0 && crossY < 0) || (normalY < 0 && crossY > 0)) {
       pts = [pts[0], pts[2], pts[1]];
     }
@@ -464,6 +454,7 @@ export function appendDetailedBuilding(
   ranges: BuildingPickRange[],
   graph: CampusGraph,
   input: DetailedBuildingInput,
+  interiorOnly = false,
 ): void {
   const { building, detail, ringXZ, centerX, centerZ, door, doorEdgeIndex, doorT, baseY } = input;
   if (ringXZ.length < 3) {
@@ -490,6 +481,7 @@ export function appendDetailedBuilding(
   const doorFrame = c(palette.doorFrame);
   const roomDoor = new THREE.Color(0x6d5a48);
   const roomDoorAlt = new THREE.Color(0x466c88);
+  const dado = interiorWall.clone().multiplyScalar(0.9).lerp(new THREE.Color(0x9aa3a4), 0.22);
 
   const levels = detail.levels;
   const floorH = detail.floorHeightM;
@@ -502,224 +494,213 @@ export function appendDetailedBuilding(
     interior: buffers.interior.positions.length / 9,
   };
 
-  // ---------- 1. 立面：楼层分带 + 窗带 + 门洞真实开洞 ----------
-  for (let i = 0; i < ringXZ.length; i += 1) {
-    const a = ringXZ[i];
-    const b = ringXZ[(i + 1) % ringXZ.length];
-    const dx = b.x - a.x;
-    const dz = b.z - a.z;
-    const len = Math.hypot(dx, dz);
-    if (len < 0.05) {
-      continue;
-    }
-    let nx = -dz / len;
-    let nz = dx / len;
-    const midX = (a.x + b.x) / 2;
-    const midZ = (a.z + b.z) / 2;
-    if (nx * (midX - centerX) + nz * (midZ - centerZ) < 0) {
-      nx = -nx;
-      nz = -nz;
-    }
-    const at = (t: number): ScenePoint => ({
-      x: a.x + dx * t,
-      z: a.z + dz * t,
-    });
-    const hasDoor = door !== null && i === doorEdgeIndex && len > 1.2;
-    const doorWidthM = Math.min(2.6, Math.max(1.8, len * 0.22));
-    const doorHalfT = hasDoor ? Math.min(0.42, doorWidthM / 2 / len) : 0;
-    const t0 = hasDoor ? Math.max(0.04, doorT - doorHalfT) : 0;
-    const t1 = hasDoor ? Math.min(0.96, doorT + doorHalfT) : 0;
-    const doorTop = baseY + Math.min(floorH * 0.78, 3.0);
-    const hasWindows = len >= 3.2;
+  if (!interiorOnly) {
+    // ---------- 1. 立面：楼层分带 + 窗带 + 门洞真实开洞 ----------
+    for (let i = 0; i < ringXZ.length; i += 1) {
+      const a = ringXZ[i];
+      const b = ringXZ[(i + 1) % ringXZ.length];
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const len = Math.hypot(dx, dz);
+      if (len < 0.05) {
+        continue;
+      }
+      let nx = -dz / len;
+      let nz = dx / len;
+      const midX = (a.x + b.x) / 2;
+      const midZ = (a.z + b.z) / 2;
+      if (nx * (midX - centerX) + nz * (midZ - centerZ) < 0) {
+        nx = -nx;
+        nz = -nz;
+      }
+      const at = (t: number): ScenePoint => ({
+        x: a.x + dx * t,
+        z: a.z + dz * t,
+      });
+      const hasDoor = door !== null && i === doorEdgeIndex && len > 1.2;
+      const doorWidthM = Math.min(2.6, Math.max(1.8, len * 0.22));
+      const doorHalfT = hasDoor ? Math.min(0.42, doorWidthM / 2 / len) : 0;
+      const t0 = hasDoor ? Math.max(0.04, doorT - doorHalfT) : 0;
+      const t1 = hasDoor ? Math.min(0.96, doorT + doorHalfT) : 0;
+      const doorTop = baseY + Math.min(floorH * 0.78, 3.0);
+      const hasWindows = len >= 3.2;
 
-    const addWindowBand = (from: ScenePoint, to: ScenePoint, floorIndex: number): void => {
-      if (!hasWindows) {
-        return;
-      }
-      const y0 = baseY + floorIndex * floorH;
-      const winY0 = y0 + floorH * 0.34;
-      const winY1 = y0 + floorH * 0.7;
-      const spanLen = Math.hypot(to.x - from.x, to.z - from.z);
-      if (spanLen < 2.2) {
-        return;
-      }
-      const glassFrom: ScenePoint = {
-        x: from.x + (to.x - from.x) * 0.06 + nx * 0.05,
-        z: from.z + (to.z - from.z) * 0.06 + nz * 0.05,
+      const addWindowBand = (from: ScenePoint, to: ScenePoint, floorIndex: number): void => {
+        if (!hasWindows) {
+          return;
+        }
+        const y0 = baseY + floorIndex * floorH;
+        const winY0 = y0 + floorH * 0.34;
+        const winY1 = y0 + floorH * 0.7;
+        const spanLen = Math.hypot(to.x - from.x, to.z - from.z);
+        if (spanLen < 2.2) {
+          return;
+        }
+        const glassFrom: ScenePoint = {
+          x: from.x + (to.x - from.x) * 0.06 + nx * 0.05,
+          z: from.z + (to.z - from.z) * 0.06 + nz * 0.05,
+        };
+        const glassTo: ScenePoint = {
+          x: from.x + (to.x - from.x) * 0.94 + nx * 0.05,
+          z: from.z + (to.z - from.z) * 0.94 + nz * 0.05,
+        };
+        pushVerticalQuad(buffers.glass, glassFrom, glassTo, winY0, winY1, nx, nz, glass, 0);
+        // 窗下压条（窗带分带）
+        pushVerticalQuad(buffers.solid, glassFrom, glassTo, winY0 - 0.14, winY0, nx, nz, glassFrame, 0.07);
+        // 长立面加一根竖向分隔，控制三角面数量
+        if (spanLen > 16) {
+          const tt = 0.5;
+          const mx = from.x + (to.x - from.x) * tt + nx * 0.075;
+          const mz = from.z + (to.z - from.z) * tt + nz * 0.075;
+          const half = 0.05;
+          pushVerticalQuad(
+            buffers.solid,
+            { x: mx - ((to.x - from.x) * half) / spanLen, z: mz - ((to.z - from.z) * half) / spanLen },
+            { x: mx + ((to.x - from.x) * half) / spanLen, z: mz + ((to.z - from.z) * half) / spanLen },
+            winY0,
+            winY1,
+            nx,
+            nz,
+            glassFrame,
+            0,
+          );
+        }
       };
-      const glassTo: ScenePoint = {
-        x: from.x + (to.x - from.x) * 0.94 + nx * 0.05,
-        z: from.z + (to.z - from.z) * 0.94 + nz * 0.05,
+
+      const addWallSegment = (from: ScenePoint, to: ScenePoint, floorIndex: number): void => {
+        const y0 = baseY + floorIndex * floorH;
+        const y1 = y0 + floorH;
+        pushVerticalQuad(buffers.solid, from, to, y0, y1, nx, nz, floorIndex % 2 === 0 ? wall : wallAlt, 0);
+        addWindowBand(from, to, floorIndex);
       };
-      pushVerticalQuad(buffers.glass, glassFrom, glassTo, winY0, winY1, nx, nz, glass, 0);
-      // 窗下压条（窗带分带）
-      pushVerticalQuad(buffers.solid, glassFrom, glassTo, winY0 - 0.14, winY0, nx, nz, glassFrame, 0.07);
-      // 长立面加一根竖向分隔，控制三角面数量
-      if (spanLen > 16) {
-        const tt = 0.5;
-        const mx = from.x + (to.x - from.x) * tt + nx * 0.075;
-        const mz = from.z + (to.z - from.z) * tt + nz * 0.075;
-        const half = 0.05;
-        pushVerticalQuad(
-          buffers.solid,
-          { x: mx - (to.x - from.x) * half / spanLen, z: mz - (to.z - from.z) * half / spanLen },
-          { x: mx + (to.x - from.x) * half / spanLen, z: mz + (to.z - from.z) * half / spanLen },
-          winY0,
-          winY1,
-          nx,
-          nz,
-          glassFrame,
-          0,
-        );
-      }
-    };
 
-    const addWallSegment = (from: ScenePoint, to: ScenePoint, floorIndex: number): void => {
-      const y0 = baseY + floorIndex * floorH;
-      const y1 = y0 + floorH;
-      pushVerticalQuad(buffers.solid, from, to, y0, y1, nx, nz, floorIndex % 2 === 0 ? wall : wallAlt, 0);
-      addWindowBand(from, to, floorIndex);
-    };
+      for (let floorIndex = 0; floorIndex < levels; floorIndex += 1) {
+        const y0 = baseY + floorIndex * floorH;
+        // 楼层分带（腰线）
+        if (floorIndex > 0) {
+          pushVerticalQuad(buffers.solid, a, b, y0 - 0.14, y0 + 0.16, nx, nz, band, 0.16);
+        }
+        if (floorIndex === 0) {
+          pushVerticalQuad(buffers.solid, a, b, baseY - 0.02, baseY + 0.45, nx, nz, plinth, 0.1);
+        }
+        if (floorIndex === 0 && hasDoor) {
+          const leftA = a;
+          const leftB = at(t0);
+          const rightA = at(t1);
+          const rightB = b;
+          if (t0 > 0.005) {
+            addWallSegment(leftA, leftB, floorIndex);
+          }
+          if (t1 < 0.995) {
+            addWallSegment(rightA, rightB, floorIndex);
+          }
+          // 门洞上方墙体
+          if (doorTop < y0 + floorH - 0.02) {
+            pushVerticalQuad(buffers.solid, at(t0), at(t1), doorTop, y0 + floorH, nx, nz, wall, 0);
+          }
+          // 门框（左右立柱 + 门楣）
+          const frameOffset = 0.14;
+          const postT = 0.1 / Math.max(0.1, len);
+          pushVerticalQuad(
+            buffers.solid,
+            at(Math.max(0, t0 - postT)),
+            at(t0),
+            baseY,
+            doorTop + 0.16,
+            nx,
+            nz,
+            doorFrame,
+            frameOffset,
+          );
+          pushVerticalQuad(
+            buffers.solid,
+            at(t1),
+            at(Math.min(1, t1 + postT)),
+            baseY,
+            doorTop + 0.16,
+            nx,
+            nz,
+            doorFrame,
+            frameOffset,
+          );
+          pushVerticalQuad(
+            buffers.solid,
+            at(t0),
+            at(t1),
+            doorTop,
+            doorTop + 0.16,
+            nx,
+            nz,
+            doorFrame,
+            frameOffset,
+          );
+          // 门洞内退侧壁与门槛，让开洞有厚度
+          const sideDepth = 0.28;
+          pushFlatQuad(
+            buffers.solid,
+            {
+              x: a.x + dx * t0,
+              z: a.z + dz * t0,
+            },
+            {
+              x: a.x + dx * t1,
+              z: a.z + dz * t1,
+            },
+            {
+              x: a.x + dx * t1 - nx * sideDepth,
+              z: a.z + dz * t1 - nz * sideDepth,
+            },
+            {
+              x: a.x + dx * t0 - nx * sideDepth,
+              z: a.z + dz * t0 - nz * sideDepth,
+            },
+            baseY + 0.03,
+            plinth,
+            1,
+          );
+        } else {
+          addWallSegment(a, b, floorIndex);
+        }
+      }
+    }
 
-    for (let floorIndex = 0; floorIndex < levels; floorIndex += 1) {
-      const y0 = baseY + floorIndex * floorH;
-      // 楼层分带（腰线）
-      if (floorIndex > 0) {
-        pushVerticalQuad(buffers.solid, a, b, y0 - 0.14, y0 + 0.16, nx, nz, band, 0.16);
+    // ---------- 2. 屋顶 + 女儿墙 + 屋顶设备 ----------
+    appendShapeSlab(buffers.solid, ringXZ, [], roofY + 0.02, roof, 1);
+    for (let i = 0; i < ringXZ.length; i += 1) {
+      const a = ringXZ[i];
+      const b = ringXZ[(i + 1) % ringXZ.length];
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const len = Math.hypot(dx, dz);
+      if (len < 0.05) {
+        continue;
       }
-      if (floorIndex === 0) {
-        pushVerticalQuad(buffers.solid, a, b, baseY - 0.02, baseY + 0.45, nx, nz, plinth, 0.1);
+      let nx = -dz / len;
+      let nz = dx / len;
+      if (nx * ((a.x + b.x) / 2 - centerX) + nz * ((a.z + b.z) / 2 - centerZ) < 0) {
+        nx = -nx;
+        nz = -nz;
       }
-      if (floorIndex === 0 && hasDoor) {
-        const leftA = a;
-        const leftB = at(t0);
-        const rightA = at(t1);
-        const rightB = b;
-        if (t0 > 0.005) {
-          addWallSegment(leftA, leftB, floorIndex);
-        }
-        if (t1 < 0.995) {
-          addWallSegment(rightA, rightB, floorIndex);
-        }
-        // 门洞上方墙体
-        if (doorTop < y0 + floorH - 0.02) {
-          pushVerticalQuad(buffers.solid, at(t0), at(t1), doorTop, y0 + floorH, nx, nz, wall, 0);
-        }
-        // 门框（左右立柱 + 门楣）
-        const frameOffset = 0.14;
-        const postT = 0.1 / Math.max(0.1, len);
-        pushVerticalQuad(
-          buffers.solid,
-          at(Math.max(0, t0 - postT)),
-          at(t0),
-          baseY,
-          doorTop + 0.16,
-          nx,
-          nz,
-          doorFrame,
-          frameOffset,
-        );
-        pushVerticalQuad(
-          buffers.solid,
-          at(t1),
-          at(Math.min(1, t1 + postT)),
-          baseY,
-          doorTop + 0.16,
-          nx,
-          nz,
-          doorFrame,
-          frameOffset,
-        );
-        pushVerticalQuad(
-          buffers.solid,
-          at(t0),
-          at(t1),
-          doorTop,
-          doorTop + 0.16,
-          nx,
-          nz,
-          doorFrame,
-          frameOffset,
-        );
-        // 门洞内退侧壁与门槛，让开洞有厚度
-        const sideDepth = 0.28;
-        pushFlatQuad(
-          buffers.solid,
-          {
-            x: a.x + dx * t0,
-            z: a.z + dz * t0,
-          },
-          {
-            x: a.x + dx * t1,
-            z: a.z + dz * t1,
-          },
-          {
-            x: a.x + dx * t1 - nx * sideDepth,
-            z: a.z + dz * t1 - nz * sideDepth,
-          },
-          {
-            x: a.x + dx * t0 - nx * sideDepth,
-            z: a.z + dz * t0 - nz * sideDepth,
-          },
-          baseY + 0.03,
-          plinth,
-          1,
-        );
-      } else {
-        addWallSegment(a, b, floorIndex);
+      pushVerticalQuad(buffers.solid, a, b, roofY, roofY + 0.6, nx, nz, parapet, 0);
+    }
+    const roofHash = hashString(building.id);
+    if (building.areaM2 > 180) {
+      const ux = 1;
+      const uz = 0;
+      const vx = 0;
+      const vz = 1;
+      const bulkX = centerX + ((roofHash % 9) - 4) * 0.8;
+      const bulkZ = centerZ + (((roofHash >> 4) % 9) - 4) * 0.8;
+      if (pointInRing2D({ x: bulkX, z: bulkZ }, ringXZ)) {
+        appendOrientedBox(buffers.solid, bulkX, bulkZ, ux, uz, vx, vz, 1.7, 1.5, roofY, roofY + 2.1, wallAlt);
       }
-    }
-  }
-
-  // ---------- 2. 屋顶 + 女儿墙 + 屋顶设备 ----------
-  appendShapeSlab(buffers.solid, ringXZ, [], roofY + 0.02, roof, 1);
-  for (let i = 0; i < ringXZ.length; i += 1) {
-    const a = ringXZ[i];
-    const b = ringXZ[(i + 1) % ringXZ.length];
-    const dx = b.x - a.x;
-    const dz = b.z - a.z;
-    const len = Math.hypot(dx, dz);
-    if (len < 0.05) {
-      continue;
-    }
-    let nx = -dz / len;
-    let nz = dx / len;
-    if (nx * ((a.x + b.x) / 2 - centerX) + nz * ((a.z + b.z) / 2 - centerZ) < 0) {
-      nx = -nx;
-      nz = -nz;
-    }
-    pushVerticalQuad(buffers.solid, a, b, roofY, roofY + 0.6, nx, nz, parapet, 0);
-  }
-  const roofHash = hashString(building.id);
-  if (building.areaM2 > 180) {
-    const ux = 1;
-    const uz = 0;
-    const vx = 0;
-    const vz = 1;
-    const bulkX = centerX + ((roofHash % 9) - 4) * 0.8;
-    const bulkZ = centerZ + (((roofHash >> 4) % 9) - 4) * 0.8;
-    if (pointInRing2D({ x: bulkX, z: bulkZ }, ringXZ)) {
-      appendOrientedBox(
-        buffers.solid,
-        bulkX,
-        bulkZ,
-        ux,
-        uz,
-        vx,
-        vz,
-        1.7,
-        1.5,
-        roofY,
-        roofY + 2.1,
-        wallAlt,
-      );
-    }
-    const acCount = building.areaM2 > 1500 ? 2 : 1;
-    for (let k = 0; k < acCount; k += 1) {
-      const ax = centerX + (((roofHash >> (8 + k * 3)) % 11) - 5) * 0.7;
-      const az = centerZ + (((roofHash >> (12 + k * 3)) % 11) - 5) * 0.7;
-      if (pointInRing2D({ x: ax, z: az }, ringXZ)) {
-        appendOrientedBox(buffers.solid, ax, az, ux, uz, vx, vz, 0.8, 0.6, roofY, roofY + 0.8, band);
+      const acCount = building.areaM2 > 1500 ? 2 : 1;
+      for (let k = 0; k < acCount; k += 1) {
+        const ax = centerX + (((roofHash >> (8 + k * 3)) % 11) - 5) * 0.7;
+        const az = centerZ + (((roofHash >> (12 + k * 3)) % 11) - 5) * 0.7;
+        if (pointInRing2D({ x: ax, z: az }, ringXZ)) {
+          appendOrientedBox(buffers.solid, ax, az, ux, uz, vx, vz, 0.8, 0.6, roofY, roofY + 0.8, band);
+        }
       }
     }
   }
@@ -749,7 +730,6 @@ export function appendDetailedBuilding(
     const floorY = baseY + floorIndex * floorH;
     const slabY = floorY + 0.02;
     appendShapeSlab(buffers.interior, ringXZ, stairRects, slabY, interiorFloor, 1);
-    void interiorCeiling;
 
     // 走廊地面与中轴线
     const halfCorridor = 1.15;
@@ -779,6 +759,27 @@ export function appendDetailedBuilding(
       1,
     );
 
+    // 顶部灯带与灯罩：抬头近景时提供真实发光面，避免吊顶一片死白
+    const ceilY = floorY + floorH - 0.3;
+    const lampColor = new THREE.Color(0xfff6e4);
+    const lampRim = new THREE.Color(0x8f8a7e);
+    for (let ls = 1.4; ls + 1.5 <= axisLen - 1; ls += 3.4) {
+      const a = corridorAxisPoint(sceneA, ux, uz, ls, 0.26, vx, vz);
+      const b = corridorAxisPoint(sceneA, ux, uz, ls + 1.5, 0.26, vx, vz);
+      const c = corridorAxisPoint(sceneA, ux, uz, ls + 1.5, -0.26, vx, vz);
+      const d = corridorAxisPoint(sceneA, ux, uz, ls, -0.26, vx, vz);
+      pushFlatQuad(buffers.interior, a, b, c, d, ceilY, lampRim, 1);
+      pushFlatQuad(
+        buffers.interior,
+        corridorAxisPoint(sceneA, ux, uz, ls + 0.06, 0.22, vx, vz),
+        corridorAxisPoint(sceneA, ux, uz, ls + 1.44, 0.22, vx, vz),
+        corridorAxisPoint(sceneA, ux, uz, ls + 1.44, -0.22, vx, vz),
+        corridorAxisPoint(sceneA, ux, uz, ls + 0.06, -0.22, vx, vz),
+        ceilY - 0.012,
+        lampColor,
+        1,
+      );
+    }
     // 走廊两侧墙（两端留楼梯井开口；首层在门洞投影处留开口）
     const wallBottom = floorY + 0.03;
     const wallTop = floorY + floorH - 0.28;
@@ -819,7 +820,17 @@ export function appendDetailedBuilding(
         }
         const p0 = corridorAxisPoint(sceneA, ux, uz, s0, offset, vx, vz);
         const p1 = corridorAxisPoint(sceneA, ux, uz, s1, offset, vx, vz);
-        pushVerticalQuad(buffers.interior, p0, p1, wallBottom, wallTop, vx * side, vz * side, interiorWall, 0);
+        pushVerticalQuad(
+          buffers.interior,
+          p0,
+          p1,
+          wallBottom,
+          wallTop,
+          vx * side,
+          vz * side,
+          interiorWall,
+          0,
+        );
         // 踢脚线
         pushVerticalQuad(
           buffers.interior,
@@ -827,11 +838,53 @@ export function appendDetailedBuilding(
           p1,
           wallBottom,
           wallBottom + 0.24,
-          vx * side,
-          vz * side,
+          -vx * side,
+          -vz * side,
           stairEdge,
           0.014,
         );
+        // 墙裙：把通高白墙分成墙裙、腰线与上部墙面三层，近景更有尺度
+        pushVerticalQuad(
+          buffers.interior,
+          p0,
+          p1,
+          wallBottom + 0.24,
+          wallBottom + 1.02,
+          -vx * side,
+          -vz * side,
+          dado,
+          0.012,
+        );
+        pushVerticalQuad(
+          buffers.interior,
+          p0,
+          p1,
+          wallBottom + 1.02,
+          wallBottom + 1.05,
+          -vx * side,
+          -vz * side,
+          stairEdge,
+          0.02,
+        );
+        // 首层疏散指示牌：救援路线经过的门厅处提供绿色发光标识
+        if (floorIndex === 0 && Math.abs(s0 - endOpen) < 0.01 && s1 - s0 > 1.4) {
+          for (const [from, to, color, depth] of [
+            [0.18, 0.92, new THREE.Color(0x1a8f5c), 0.03],
+            [0.26, 0.84, new THREE.Color(0xbdf7d4), 0.041],
+          ] as const) {
+            pushVerticalQuad(
+              buffers.interior,
+              corridorAxisPoint(sceneA, ux, uz, s0 + from, offset, vx, vz),
+              corridorAxisPoint(sceneA, ux, uz, s0 + to, offset, vx, vz),
+              wallTop - 0.5,
+              wallTop - 0.16,
+              -vx * side,
+              -vz * side,
+              color,
+              depth,
+            );
+          }
+        }
         // 走廊两侧房间门（增加进深与尺度感）
         const doorStep = 5.6;
         const firstDoor = s0 + 2.2;
@@ -850,6 +903,24 @@ export function appendDetailedBuilding(
             doorColor,
             0.022,
           );
+          const inset = (from: number, to: number, bottom: number, top: number, color: THREE.Color) => {
+            pushVerticalQuad(
+              buffers.interior,
+              corridorAxisPoint(sceneA, ux, uz, ds + from, offset, vx, vz),
+              corridorAxisPoint(sceneA, ux, uz, ds + to, offset, vx, vz),
+              wallBottom + bottom,
+              wallBottom + top,
+              -vx * side,
+              -vz * side,
+              color,
+              0.037,
+            );
+          };
+          inset(-0.055, 0, 0, 2.14, stairEdge);
+          inset(1.05, 1.105, 0, 2.14, stairEdge);
+          inset(0, 1.05, 2.1, 2.14, stairEdge);
+          inset(0.16, 0.89, 1.33, 1.86, new THREE.Color(0x769199));
+          inset(0.76, 0.98, 0.94, 0.995, new THREE.Color(0xd5ba85));
         }
       }
     }
@@ -862,7 +933,7 @@ export function appendDetailedBuilding(
     for (const [slotIndex, rect] of stairRects.entries()) {
       const dirUx = slotIndex === 0 ? ux : -ux;
       const dirUz = slotIndex === 0 ? uz : -uz;
-      const stepCount = 6;
+      const stepCount = Math.max(12, Math.round((y1 - y0) / 0.18));
       const rise = (y1 - y0) / stepCount;
       const run = (rect.halfU * 2) / stepCount;
       for (let i = 0; i < stepCount; i += 1) {
@@ -883,9 +954,59 @@ export function appendDetailedBuilding(
           rect.halfV - 0.16,
           bottom,
           top,
-          i % 2 === 0 ? stairColor : stairEdge,
+          stairColor,
           true,
         );
+        const lip = s - run * 0.41;
+        appendOrientedBox(
+          buffers.interior,
+          rect.center.x + dirUx * lip,
+          rect.center.z + dirUz * lip,
+          dirUx,
+          dirUz,
+          rect.vx,
+          rect.vz,
+          0.019,
+          rect.halfV - 0.16,
+          top,
+          top + 0.009,
+          i === 0 || i === stepCount - 1 ? new THREE.Color(0xe5a042) : stairEdge,
+          true,
+        );
+        for (const side of [-1, 1]) {
+          const lateral = side * (rect.halfV - 0.21);
+          const px = cx + rect.vx * lateral,
+            pz = cz + rect.vz * lateral;
+          if (i % 4 === 0)
+            appendOrientedBox(
+              buffers.interior,
+              px,
+              pz,
+              dirUx,
+              dirUz,
+              rect.vx,
+              rect.vz,
+              0.023,
+              0.023,
+              top,
+              top + 0.89,
+              stairEdge,
+            );
+          const rail = new THREE.Color(0x805237);
+          const start = top + 0.88 - rise * 0.5;
+          const end = start + rise;
+          for (const [d, height] of [
+            [-0.5, start],
+            [0.5, end],
+            [0.5, end + 0.067],
+            [-0.5, start],
+            [0.5, end + 0.067],
+            [-0.5, start + 0.067],
+          ]) {
+            buffers.interior.positions.push(px + dirUx * run * d, height, pz + dirUz * run * d);
+            buffers.interior.colors.push(rail.r, rail.g, rail.b);
+          }
+        }
       }
       // 休息平台
       const landingCenter = corridorAxisPoint(
@@ -930,7 +1051,62 @@ export function appendDetailedBuilding(
         interiorWall,
         0,
       );
+      // 楼梯间采光窗：白天光带落在休息平台上，近景不再是整面死白墙
+      const glass = new THREE.Color(0xc7dfec);
+      const sash = new THREE.Color(0x7b858c);
+      for (let f = 0; f < levels; f += 1) {
+        const sill = baseY + f * floorH + 1.02;
+        const band = (
+          from: number,
+          to: number,
+          bottom: number,
+          top: number,
+          color: THREE.Color,
+          depth: number,
+        ) =>
+          pushVerticalQuad(
+            buffers.interior,
+            corridorAxisPoint(rect.center, rect.ux, rect.uz, rect.halfU * from, offset, rect.vx, rect.vz),
+            corridorAxisPoint(rect.center, rect.ux, rect.uz, rect.halfU * to, offset, rect.vx, rect.vz),
+            bottom,
+            top,
+            -rect.vx * side,
+            -rect.vz * side,
+            color,
+            depth,
+          );
+        band(-0.55, 0.55, sill, sill + 1.28, sash, 0.026);
+        band(-0.47, 0.47, sill + 0.07, sill + 1.2, glass, 0.034);
+        band(-0.04, 0.04, sill + 0.07, sill + 1.2, sash, 0.042);
+        band(-0.47, 0.47, sill + 0.6, sill + 0.66, sash, 0.042);
+        band(-0.62, 0.62, sill - 0.09, sill, stairEdge, 0.03);
+        // 楼层标识与 AED 引导牌：跟跑镜头抬头即可读到楼层与急救方向
+        const tagY = baseY + f * floorH + 1.62;
+        const tag = new THREE.Color(0x0f8a5f);
+        const ink = new THREE.Color(0xf4fffa);
+        band(0.6, 0.96, tagY - 0.24, tagY + 0.24, tag, 0.028);
+        band(0.7, 0.86, tagY - 0.035, tagY + 0.035, ink, 0.036);
+        band(0.745, 0.815, tagY - 0.15, tagY + 0.15, ink, 0.036);
+        for (let n = 0; n <= f && n < 6; n += 1) {
+          const x0 = 0.64 + n * 0.05;
+          band(x0, x0 + 0.022, tagY + 0.09, tagY + 0.2, ink, 0.036);
+        }
+      }
     }
+    // 梯井顶盖：避免仰视时看到穿天的白色空洞
+    const c = (u: number, v: number) =>
+      corridorAxisPoint(rect.center, rect.ux, rect.uz, rect.halfU * u, rect.halfV * v, rect.vx, rect.vz);
+    pushFlatQuad(buffers.interior, c(-1, 1), c(1, 1), c(1, -1), c(-1, -1), roofY - 0.2, interiorCeiling, 1);
+    pushFlatQuad(
+      buffers.interior,
+      c(-0.62, 0.42),
+      c(0.62, 0.42),
+      c(0.62, -0.42),
+      c(-0.62, -0.42),
+      roofY - 0.26,
+      new THREE.Color(0xe8f2f6),
+      1,
+    );
   }
 
   recordRanges(ranges, building.id, startFaces, buffers);

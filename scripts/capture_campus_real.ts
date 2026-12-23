@@ -13,7 +13,15 @@ const BASE_URL = `http://127.0.0.1:${PORT}`;
 function startServer(): ChildProcess {
   return spawn(
     "npx",
-    ["vite", "--host", "127.0.0.1", "--port", String(PORT), "--strictPort", "--bypass-lock"],
+    [
+      "vite",
+      ...(process.argv.includes("--production") ? ["preview", "--bypass-lock"] : ["--bypass-lock"]),
+      "--host",
+      "127.0.0.1",
+      "--port",
+      String(PORT),
+      "--strictPort",
+    ],
     { cwd: root, shell: true, stdio: "ignore" },
   );
 }
@@ -146,7 +154,41 @@ async function main(): Promise<void> {
     const topFile = "campus-real-top-1920x1080.png";
     await page.screenshot({ path: path.join(outDir, topFile) });
 
-    await page.locator('[data-campus-view="oblique"]').click();
+    const metrics = () =>
+      page.locator("#campus-3d-host").evaluate((el) => ({
+        firstFrameMs: el.dataset.firstFrameMs,
+        nextFrameMs: el.dataset.nextFrameMs,
+        calls: Math.max(Number(el.dataset.drawCalls), Number(el.dataset.alternateCalls ?? 0)),
+        triangles: el.dataset.triangles,
+        danger: el.dataset.dangerCount,
+        fps: el.dataset.fps,
+        scale: el.dataset.resolutionScale,
+        cached: el.dataset.cached,
+        mode: el.dataset.visualMode,
+      }));
+    const realistic = await metrics();
+    await page.keyboard.press("t");
+    const transitionFps = await measureRafFps(page, 700);
+    await page.locator('#campus-3d-host[data-mix="1.000"]').waitFor({ timeout: 8000 });
+    const tacticalFps = await measureRafFps(page);
+    await page.screenshot({ path: path.join(outDir, "campus-tactical-top.png") });
+    console.log({ realistic, tactical: await metrics(), tacticalFps, transitionFps });
+    await page.keyboard.press("t");
+    await page.locator('#campus-3d-host[data-mix="0.000"]').waitFor({ timeout: 8000 });
+    for (const kind of ["gate", "aed"]) {
+      await page.locator("#campus-detail").selectOption(kind);
+      await page.waitForTimeout(900);
+      await page.screenshot({ path: path.join(outDir, `campus-detail-${kind}.png`) });
+      console.log(kind, await metrics());
+    }
+    await page.keyboard.press("1");
+    await page.keyboard.press("e");
+    await page.locator('#campus-3d-host[data-exploded="true"]').waitFor({ timeout: 8000 });
+    await page.screenshot({ path: path.join(outDir, "campus-hero.png") });
+    await page.keyboard.press("e");
+    await page.locator("#campus-plan").click();
+    await page.locator('#campus-plan[aria-pressed="true"]').waitFor();
+    await page.keyboard.press("2");
     await page.waitForTimeout(700);
     const rafFpsOblique = await measureRafFps(page);
     const obliqueFile = "campus-real-oblique-1920x1080.png";
@@ -169,7 +211,47 @@ async function main(): Promise<void> {
     await page.screenshot({ path: path.join(outDir, nightFile) });
 
     await page.locator('[data-campus-period="morning"]').click();
-    await page.locator('[data-campus-view="ground"]').click();
+    await page.keyboard.press("3");
+    const movingFps = await measureRafFps(page);
+    console.log({ movingFps, street: await metrics() });
+    if (process.argv.includes("--profile-route")) {
+      const segments = await page.evaluate(async () => {
+        const canvas = document.querySelector<HTMLCanvasElement>(".campus-3d-canvas")!;
+        const samples: number[] = [];
+        const scales: number[] = [];
+        const scaleSamples: number[] = [];
+        const start = performance.now();
+        let last = start;
+        let progress = Number(canvas.dataset.routeProgress);
+        for (const end of [0.3, 0.5, 0.7, 0.9, 0.99]) {
+          let frames = 0;
+          while (progress < end && performance.now() - start < 25000) {
+            await new Promise(requestAnimationFrame);
+            scaleSamples.push(Number(document.querySelector("#campus-3d-host")?.getAttribute("data-resolution-scale")));
+            const next = Number(canvas.dataset.routeProgress);
+            if (next < progress) throw new Error("跟跑采样提前回绕");
+            frames++;
+            progress = next;
+          }
+          if (!frames || progress < end) throw new Error("跟跑采样未覆盖目标路段");
+          const now = performance.now();
+          samples.push(Math.round((frames * 1000) / (now - last)));
+          scales.push(canvas.width / canvas.clientWidth);
+          last = now;
+        }
+        const sortedScales = scaleSamples.slice().sort((a, b) => a - b);
+        return {
+          samples,
+          scales,
+          scaleMin: sortedScales[0],
+          scaleMedian: sortedScales[Math.floor(sortedScales.length / 2)],
+          scaleMax: sortedScales.at(-1),
+          progress,
+          elapsed: last - start,
+        };
+      });
+      console.log({ segments });
+    }
     await page.waitForTimeout(500);
     await page.evaluate(`(() => {
       const el = document.querySelector("#campus-route-scrub");
@@ -179,14 +261,17 @@ async function main(): Promise<void> {
       }
     })()`);
     await page.waitForTimeout(500);
-    const groundFile = "campus-real-ground-route-1920x1080.png";
-    await page.screenshot({ path: path.join(outDir, groundFile) });
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(250);
+    const movingFile = "campus-real-moving.png";
+    await page.screenshot({ path: path.join(outDir, movingFile) });
     const routeInfo = {
       title: (await page.locator("#campus-route-title").textContent()) ?? "",
       meta: (await page.locator("#campus-route-meta").textContent()) ?? "",
       progress: (await page.locator(".campus-3d-canvas").getAttribute("data-route-progress")) ?? "",
     };
     const rafFpsGround = await measureRafFps(page);
+    const groundFile = movingFile;
     await page.evaluate(`(() => {
       const el = document.querySelector("#campus-route-scrub");
       if (el) {
@@ -215,15 +300,17 @@ async function main(): Promise<void> {
     };
     const finalFpsBadge = (await page.locator("#campus-fps").textContent()) ?? "";
 
+    await page.keyboard.press("1");
+    await page.locator("#campus-test").click();
+    await page.locator("#campus-ecg canvas").waitFor({ timeout: 8000 });
+    await page.screenshot({ path: path.join(outDir, "campus-ecg.png") });
     // 验证首屏第三个入口
     const storyPage = await context.newPage();
     await storyPage.goto(`${BASE_URL}/#classic`);
     await storyPage.locator("#open-campus-real").waitFor({ timeout: 30_000 });
     await storyPage.locator("#open-campus-real").click();
     await waitReady(storyPage);
-    const storyEntryOk = await storyPage
-      .locator('#campus-real-view[data-ready="true"]')
-      .isVisible();
+    const storyEntryOk = await storyPage.locator('#campus-real-view[data-ready="true"]').isVisible();
 
     console.log(
       JSON.stringify(
@@ -242,7 +329,16 @@ async function main(): Promise<void> {
             rafGround: Number(rafFpsGround.toFixed(1)),
           },
           errors,
-          files: [topFile, obliqueFile, cardFile, eveningFile, nightFile, groundFile, groundDoorFile, groundStairsFile],
+          files: [
+            topFile,
+            obliqueFile,
+            cardFile,
+            eveningFile,
+            nightFile,
+            movingFile,
+            groundDoorFile,
+            groundStairsFile,
+          ],
         },
         null,
         2,

@@ -1,12 +1,10 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
-import type {
-  BuildingCategory,
-  CampusGeoJson,
-  CampusGraph,
-  CampusGraphNode,
-} from "../kernel/campusGraph";
+import { campusGate, cabinets, entrance } from "../render/CampusFixtures";
+import { CampusEnvironment } from "../render/CampusEnvironment";
+import { CampusFacadeFactory, type BuildingVisualMeta } from "../render/materials/CampusFacadeFactory";
+import type { BuildingCategory, CampusGeoJson, CampusGraph, CampusGraphNode } from "../kernel/campusGraph";
 import {
   buildCampusRouteScenario,
   computeBuildingDoor,
@@ -25,21 +23,10 @@ import {
   type DetailedDoorPoint,
 } from "../kernel/campusDistricts";
 import type { PeriodId } from "../kernel/spatiotemporalMclp";
-import {
-  appendDetailedBuilding,
-  createBucketBuffers,
-  pushVertex as pushBufferVertex,
-  pushVerticalQuad,
-  visualCategoryOf,
-  type BuildingPickRange,
-  type BucketBuffers,
-  type ScenePoint,
-} from "./DetailedCampusBuilder";
+import { appendDetailedBuilding, createBucketBuffers, type ScenePoint } from "./DetailedCampusBuilder";
 
 export type Campus3DViewMode = "top" | "oblique" | "ground";
 export type Campus3DDistrict = "all" | CampusDistrictId;
-
-type VisualCategory = "teaching" | "dormitory" | "canteen" | "sports" | "other";
 
 interface XY {
   x: number;
@@ -55,31 +42,16 @@ interface BuildingInfo {
   id: string;
   name: string;
   category: BuildingCategory;
-  visual: VisualCategory;
   levels: number;
   height: number;
   roofY: number;
-  ring: XY[];
   ringXZ: SceneXZ[];
   centerX: number;
   centerZ: number;
   door: (CampusDoorPoint & { source?: string }) | null;
-  doorEdgeIndex: number;
-  doorT: number;
   district: CampusDistrictId | null;
   floorHeightM: number;
   enterable: boolean;
-}
-
-interface PickRange {
-  startFace: number;
-  endFace: number;
-  buildingId: string;
-}
-
-interface BuildingMeshEntry {
-  mesh: THREE.Mesh;
-  ranges: PickRange[];
 }
 
 const BASE_Y = 0.15;
@@ -87,47 +59,6 @@ const BASE_Y = 0.15;
 const VERTICAL_SCALE = 1.0;
 const DEG_TO_M_LAT = 110540;
 const DEG_TO_M_LON = 111320;
-
-const CATEGORY_STYLE: Record<
-  VisualCategory,
-  { wall: number; roof: number; window: number; label: string }
-> = {
-  teaching: { wall: 0xe4eef7, roof: 0x9fbdd8, window: 0x6d8aa4, label: "教学楼" },
-  dormitory: { wall: 0xf7e8d2, roof: 0xd2b18a, window: 0xa88660, label: "宿舍" },
-  canteen: { wall: 0xf7d7c8, roof: 0xe0a58e, window: 0xb97c64, label: "食堂" },
-  sports: { wall: 0xdcefda, roof: 0x9ac7a3, window: 0x7ca487, label: "体育馆" },
-  other: { wall: 0xe6e3da, roof: 0xc4c0b4, window: 0x9b978c, label: "其他" },
-};
-
-const ROAD_STYLE: Record<string, { width: number; color: number; y: number; casing?: number }> = {
-  primary: { width: 12, color: 0xe0a154, y: 0.24, casing: 0xc08a47 },
-  secondary: { width: 9.5, color: 0xe8bf76, y: 0.21, casing: 0xcea45f },
-  tertiary: { width: 7.5, color: 0xf0d79f, y: 0.18, casing: 0xd8bc7c },
-  residential: { width: 5.5, color: 0xf3e7cf, y: 0.15, casing: 0xdccbaa },
-  unclassified: { width: 5.5, color: 0xf3e7cf, y: 0.15, casing: 0xdccbaa },
-  service: { width: 4, color: 0xf8f2e5, y: 0.12, casing: 0xdfd3bc },
-  pedestrian: { width: 4.5, color: 0xfdfbf5, y: 0.13, casing: 0xd6c9b1 },
-  footway: { width: 2.4, color: 0xfdfbf5, y: 0.11, casing: 0xd6c9b1 },
-  path: { width: 1.8, color: 0xe0cfb5, y: 0.09 },
-  cycleway: { width: 2.2, color: 0xb6d9c1, y: 0.09 },
-  steps: { width: 2.2, color: 0xc4b69e, y: 0.09 },
-};
-
-function visualCategory(category: BuildingCategory): VisualCategory {
-  if (category === "teaching" || category === "library") {
-    return "teaching";
-  }
-  if (category === "dormitory") {
-    return "dormitory";
-  }
-  if (category === "canteen") {
-    return "canteen";
-  }
-  if (category === "sports") {
-    return "sports";
-  }
-  return "other";
-}
 
 function cleanRing(points: XY[]): XY[] {
   const out: XY[] = [];
@@ -206,83 +137,6 @@ function heatColor(normalized: number): THREE.Color {
   return mid.lerp(high, (normalized - 0.5) / 0.5);
 }
 
-function pushVertex(
-  positions: number[],
-  normals: number[],
-  colors: number[],
-  x: number,
-  y: number,
-  z: number,
-  nx: number,
-  ny: number,
-  nz: number,
-  color: THREE.Color,
-): void {
-  const shade = 0.58 + 0.48 * Math.max(0, nx * 0.487 + ny * 0.779 + nz * 0.379);
-  positions.push(x, y, z);
-  normals.push(nx, ny, nz);
-  colors.push(color.r * shade, color.g * shade, color.b * shade);
-}
-
-function pushQuad(
-  positions: number[],
-  normals: number[],
-  colors: number[],
-  a: SceneXZ,
-  b: SceneXZ,
-  y0: number,
-  y1: number,
-  nx: number,
-  ny: number,
-  nz: number,
-  color: THREE.Color,
-): void {
-  pushVertex(positions, normals, colors, a.x, y0, a.z, nx, ny, nz, color);
-  pushVertex(positions, normals, colors, b.x, y0, b.z, nx, ny, nz, color);
-  pushVertex(positions, normals, colors, b.x, y1, b.z, nx, ny, nz, color);
-  pushVertex(positions, normals, colors, a.x, y0, a.z, nx, ny, nz, color);
-  pushVertex(positions, normals, colors, b.x, y1, b.z, nx, ny, nz, color);
-  pushVertex(positions, normals, colors, a.x, y1, a.z, nx, ny, nz, color);
-}
-
-function pushFlatQuad(
-  positions: number[],
-  normals: number[],
-  colors: number[],
-  a: SceneXZ,
-  b: SceneXZ,
-  y: number,
-  width: number,
-  color: THREE.Color,
-): void {
-  const dx = b.x - a.x;
-  const dz = b.z - a.z;
-  const len = Math.hypot(dx, dz);
-  if (len < 0.02) {
-    return;
-  }
-  const ux = dx / len;
-  const uz = dz / len;
-  const extend = width * 0.4;
-  const ax = a.x - ux * extend;
-  const az = a.z - uz * extend;
-  const bx = b.x + ux * extend;
-  const bz = b.z + uz * extend;
-  const nx = -uz;
-  const nz = ux;
-  const hw = width / 2;
-  const p0: SceneXZ = { x: ax + nx * hw, z: az + nz * hw };
-  const p1: SceneXZ = { x: ax - nx * hw, z: az - nz * hw };
-  const p2: SceneXZ = { x: bx - nx * hw, z: bz - nz * hw };
-  const p3: SceneXZ = { x: bx + nx * hw, z: bz + nz * hw };
-  pushVertex(positions, normals, colors, p0.x, y, p0.z, 0, 1, 0, color);
-  pushVertex(positions, normals, colors, p1.x, y, p1.z, 0, 1, 0, color);
-  pushVertex(positions, normals, colors, p2.x, y, p2.z, 0, 1, 0, color);
-  pushVertex(positions, normals, colors, p0.x, y, p0.z, 0, 1, 0, color);
-  pushVertex(positions, normals, colors, p2.x, y, p2.z, 0, 1, 0, color);
-  pushVertex(positions, normals, colors, p3.x, y, p3.z, 0, 1, 0, color);
-}
-
 function triangulateRing(ringXZ: SceneXZ[]): [number, number, number][] {
   const contour = ringXZ.map((point) => new THREE.Vector2(point.x, point.z));
   let faces = THREE.ShapeUtils.triangulateShape(contour, []) as [number, number, number][];
@@ -303,35 +157,6 @@ function triangulateRing(ringXZ: SceneXZ[]): [number, number, number][] {
   });
 }
 
-function nearestEdgeToPoint(
-  ring: XY[],
-  point: XY,
-): { edgeIndex: number; t: number; dist: number } {
-  let best = { edgeIndex: 0, t: 0, dist: Infinity };
-  for (let i = 0; i < ring.length; i += 1) {
-    const a = ring[i];
-    const b = ring[(i + 1) % ring.length];
-    const dx = b.x - a.x;
-    const dy = b.y - a.y;
-    const len2 = dx * dx + dy * dy;
-    if (len2 < 1e-9) {
-      continue;
-    }
-    const t = Math.max(0, Math.min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / len2));
-    const px = a.x + dx * t;
-    const py = a.y + dy * t;
-    const dist = Math.hypot(point.x - px, point.y - py);
-    if (dist < best.dist) {
-      best = { edgeIndex: i, t, dist };
-    }
-  }
-  return best;
-}
-
-function floorYFromNode(node: CampusGraphNode): number {
-  return BASE_Y + node.z * VERTICAL_SCALE;
-}
-
 function formatSeconds(value: number): string {
   return Number.isFinite(value) ? `${value.toFixed(1)}s` : "不可达";
 }
@@ -345,14 +170,18 @@ export class CampusRealScene3D {
   private readonly centerX: number;
   private readonly centerY: number;
   private readonly cosLat: number;
-  private readonly buildingMeshes: BuildingMeshEntry[] = [];
+  private readonly factory = new CampusFacadeFactory();
+  private readonly buildingMeshes = this.factory.picks;
+  private readonly environment: CampusEnvironment;
+  private readonly danger: THREE.InstancedMesh<THREE.CylinderGeometry, THREE.MeshBasicMaterial>;
+  private heroId = "";
+  private exploded = false;
+  private plan = false;
+  private dive?: { start: number; from: THREE.Vector3; to: THREE.Vector3 };
   private readonly buildingInfos = new Map<string, BuildingInfo>();
   private readonly detailMeta: Map<string, BuildingDetailMeta>;
   private readonly districtByBuilding: Map<string, CampusDistrictId>;
-  private readonly districtInteriorMeshes = new Map<CampusDistrictId, THREE.Mesh>();
-  private readonly districtSolidMeshes = new Map<CampusDistrictId, THREE.Mesh>();
-  private readonly districtGlassMeshes = new Map<CampusDistrictId, THREE.Mesh>();
-  private blockSolidMesh: THREE.Mesh | null = null;
+  private routeInterior?: THREE.Mesh;
   private readonly districtOverlayGroup = new THREE.Group();
   private readonly districtOverlays = new Map<CampusDistrictId, THREE.LineLoop[]>();
   private activeDistrict: Campus3DDistrict = "all";
@@ -370,6 +199,8 @@ export class CampusRealScene3D {
   private routeScenario: CampusRouteScenario | null = null;
   private routeTotalLength = 0;
   private routeProgress = 0;
+  private lastWayfindingProgress = -Infinity;
+  private wayfindingText = "";
   private routePaused = false;
   private viewMode: Campus3DViewMode = "top";
   private activePeriod: PeriodId = "morning";
@@ -380,10 +211,57 @@ export class CampusRealScene3D {
   private fpsFrames = 0;
   private fpsStart = 0;
   private currentFps = 0;
-  private resolutionScale = 0.8;
+  private resolutionScale = 0.85;
+  private overview = new THREE.FramebufferTexture(1, 1);
+  private alternate = new THREE.FramebufferTexture(1, 1);
+  private cachedMode = 0;
+  private alternateReady = false;
+  private warmAfter = 0;
+  private scanStart = -Infinity;
+  private readonly cachedCamera = new THREE.Matrix4();
+  private readonly screen = new THREE.Mesh(
+    new THREE.PlaneGeometry(2, 2),
+    new THREE.ShaderMaterial({
+      uniforms: {
+        frame: { value: this.overview },
+        other: { value: this.overview },
+        blend: { value: 0 },
+        pulse: { value: 1 },
+        extent: { value: 1 },
+        radar: { value: 0 },
+        angle: { value: new THREE.Vector2() },
+        inverseVP: { value: new THREE.Matrix4() },
+        origin: { value: new THREE.Vector3() },
+      },
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+      vertexShader: `varying vec2 st; varying vec3 ray; uniform mat4 inverseVP; uniform vec3 origin;
+      void main(){ st=uv; gl_Position=vec4(position.xy,0.,1.); vec4 p=inverseVP*gl_Position; ray=p.xyz/p.w-origin; }`,
+      fragmentShader: `varying vec2 st; varying vec3 ray; uniform sampler2D frame; uniform vec3 origin;
+      uniform vec2 angle; uniform float radar,blend,pulse,extent; uniform sampler2D other;
+      void main(){
+        gl_FragColor=texture2D(frame,st);
+        if(blend>0.) gl_FragColor=mix(gl_FragColor,texture2D(other,st),blend);
+        if((radar>0. || pulse<1.) && ray.y<0.){
+          vec2 p=origin.xz-ray.xz*(origin.y/ray.y);
+          float r=length(p);
+          if(pulse<1.){
+            float ring=abs(r/extent-pulse*(2.-pulse)*1.12);
+            gl_FragColor.rgb+=vec3(.14,.68,.82)*(1.-smoothstep(.002,.025,ring))*sin(pulse*3.14159);
+          }
+          float glow=pow(max(0.,dot(p/max(1.,r),angle)),80.)*(1.-smoothstep(400.,1400.,r));
+          gl_FragColor.rgb+=vec3(.015,.15,.18)*glow*radar;
+        }
+      }`,
+    }),
+  );
+  private sceneDirty = true;
   private qualityStart = 0;
   private routeDots: THREE.InstancedMesh | null = null;
-  private readonly routeDotMax = 40;
+  private readonly routeDotMax = 30;
+  private routeDotStride = 1;
+  private routeDotLodTime = 0;
   private disposed = false;
   private readonly onRouteProgress?: (progress: number) => void;
   private readonly onFps?: (fps: number) => void;
@@ -411,7 +289,7 @@ export class CampusRealScene3D {
     this.centerY = (bounds.minY + bounds.maxY) / 2;
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: true,
+      antialias: false,
       powerPreference: "high-performance",
     });
     this.canvas = this.renderer.domElement;
@@ -422,16 +300,8 @@ export class CampusRealScene3D {
     );
     this.canvas.tabIndex = 0;
     this.host.append(this.canvas);
-    this.renderer.setPixelRatio(
-      Math.min(window.devicePixelRatio || 1, 1.25) * this.resolutionScale,
-    );
-    this.renderer.shadowMap.enabled = false;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25) * this.resolutionScale);
     this.qualityStart = performance.now();
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.06;
-    this.scene.background = new THREE.Color(0xd2dfe3);
-    this.scene.fog = new THREE.Fog(0xd2dfe3, 5200, 12000);
-
     this.camera = new THREE.PerspectiveCamera(45, 1, 50, 12000);
     this.controls = new OrbitControls(this.camera, this.canvas);
     this.controls.enableDamping = true;
@@ -445,13 +315,63 @@ export class CampusRealScene3D {
     this.labelLayer.className = "campus-3d-labels";
     this.host.append(this.labelLayer);
 
-    this.addLights();
-    this.buildGround(geojson);
-    this.buildBuildings(geojson);
-    this.buildRoads(geojson);
+    this.danger = new THREE.InstancedMesh(
+      new THREE.CylinderGeometry(6, 8, 60, 8),
+      new THREE.MeshBasicMaterial({
+        color: 0xef4444,
+        fog: false,
+        transparent: true,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+      this.graph.buildings.length,
+    );
+    const metas = this.buildBuildings();
+    this.screen.material.uniforms.extent.value =
+      Math.hypot(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY) / 2;
+    this.environment = new CampusEnvironment(
+      this.scene,
+      this.renderer,
+      geojson,
+      (lon, lat) => {
+        const p = this.projectLonLat(lon, lat);
+        const { x, z } = this.toScene(p.x, p.y);
+        return [x, z];
+      },
+      metas.map((m) => m.footprint),
+      Math.hypot(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY) / 2,
+    );
+    this.scene.add(this.factory.build(metas), this.danger);
+    this.buildNamePlates();
+    this.setVisualMode("realistic", true);
     this.buildDistrictOverlay();
     this.buildHeatMeshes();
     this.buildCandidates();
+    for (const [title, lon, lat] of [
+      ["长清校区", 116.8054, 36.558],
+      ["商业与创新园区", 116.81255, 36.5572],
+    ] as const) {
+      const point = this.projectLonLat(lon, lat);
+      const { x, z } = this.toScene(point.x, point.y);
+      const el = document.createElement("span");
+      el.textContent = title;
+      el.className = "campus-3d-label campus-place";
+      this.labelLayer.append(el);
+      this.labels.push({ el, world: new THREE.Vector3(x, 36, z) });
+    }
+    for (const info of this.buildingInfos.values()) {
+      if (
+        !/^(齐鲁工业大学图书馆|艺体中心|行政楼|第三食堂|校医院|第二食堂|工程训练中心|1#教学楼)$/.test(
+          info.name,
+        )
+      )
+        continue;
+      const el = document.createElement("span");
+      el.className = "campus-landmark";
+      el.textContent = info.name.replace("齐鲁工业大学", "");
+      this.labelLayer.append(el);
+      this.labels.push({ el, world: new THREE.Vector3(info.centerX, info.roofY + 3, info.centerZ) });
+    }
     this.buildRoute();
     this.scene.add(this.highlightGroup);
     this.scene.add(this.routeGroup);
@@ -459,9 +379,7 @@ export class CampusRealScene3D {
     this.routeGroup.visible = false;
     this.host.dataset.district = "all";
     this.host.dataset.detailBuildings = String(this.detailMeta.size);
-    this.host.dataset.blockBuildings = String(
-      this.graph.buildings.length - this.detailMeta.size,
-    );
+    this.host.dataset.blockBuildings = String(this.graph.buildings.length - this.detailMeta.size);
 
     this.bindPicking();
     this.observer = new ResizeObserver(() => this.resize());
@@ -540,200 +458,103 @@ export class CampusRealScene3D {
     return { minX, maxX, minY, maxY };
   }
 
-  private addLights(): void {
-    // 光照已预烘焙进顶点色（MeshBasicMaterial），零逐帧光照开销。
-  }
-
-  private buildGround(geojson: CampusGeoJson): void {
-    const bounds = this.computeWorldBounds(geojson);
-    const size = Math.max(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY) * 2.2 + 600;
-    const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(size, size).rotateX(-Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color: 0xdad5c6 }),
-    );
-    ground.position.y = 0;
-    this.scene.add(ground);
-
-    const waterGeometries: THREE.BufferGeometry[] = [];
-    const leisureByColor = new Map<number, THREE.BufferGeometry[]>();
-    const barrierPositions: number[] = [];
-    const barrierNormals: number[] = [];
-    const barrierColors: number[] = [];
-    const barrierWall = new THREE.Color(0x7e6e5c);
-    const barrierTop = new THREE.Color(0x968673);
-
-    for (const feature of geojson.features) {
-      const properties = feature.properties ?? {};
-      if (properties.natural === "water") {
-        for (const ring of outerRings(feature.geometry)) {
-          const shape = new THREE.Shape(
-            ring.map(([lon, lat]) => {
-              const p = this.projectLonLat(lon, lat);
-              return new THREE.Vector2(p.x - this.centerX, p.y - this.centerY);
-            }),
-          );
-          const geometry = new THREE.ShapeGeometry(shape).rotateX(-Math.PI / 2).translate(0, 0.05, 0);
-          waterGeometries.push(geometry);
-        }
-      }
-      const leisure = typeof properties.leisure === "string" ? properties.leisure : "";
-      if (leisure) {
-        const color = leisure === "stadium" || leisure === "track" ? 0xd98f78 : leisure === "pitch" ? 0x7db87f : 0x9ec99a;
-        for (const ring of outerRings(feature.geometry)) {
-          const shape = new THREE.Shape(
-            ring.map(([lon, lat]) => {
-              const p = this.projectLonLat(lon, lat);
-              return new THREE.Vector2(p.x - this.centerX, p.y - this.centerY);
-            }),
-          );
-          const geometry = new THREE.ShapeGeometry(shape).rotateX(-Math.PI / 2).translate(0, 0.07, 0);
-          const bucket = leisureByColor.get(color) ?? [];
-          bucket.push(geometry);
-          leisureByColor.set(color, bucket);
-        }
-      }
-      const barrier = typeof properties.barrier === "string" ? properties.barrier : "";
-      if (barrier) {
-        const height = barrier === "fence" ? 3.2 : 4.4;
-        const lines: XY[][] = [];
-        for (const line of lineCoords(feature.geometry)) {
-          lines.push(line.map(([lon, lat]) => this.projectLonLat(lon, lat)));
-        }
-        for (const ring of outerRings(feature.geometry)) {
-          lines.push(ring.map(([lon, lat]) => this.projectLonLat(lon, lat)));
-        }
-        for (const line of lines) {
-          for (let i = 1; i < line.length; i += 1) {
-            const a = this.toScene(line[i - 1].x, line[i - 1].y);
-            const b = this.toScene(line[i].x, line[i].y);
-            const dx = b.x - a.x;
-            const dz = b.z - a.z;
-            const len = Math.hypot(dx, dz);
-            if (len < 0.05) {
-              continue;
-            }
-            const nx = -dz / len;
-            const nz = dx / len;
-            pushVertex(barrierPositions, barrierNormals, barrierColors, a.x, 0.12, a.z, nx, 0, nz, barrierWall);
-            pushVertex(barrierPositions, barrierNormals, barrierColors, b.x, 0.12, b.z, nx, 0, nz, barrierWall);
-            pushVertex(barrierPositions, barrierNormals, barrierColors, b.x, height, b.z, nx, 0, nz, barrierWall);
-            pushVertex(barrierPositions, barrierNormals, barrierColors, a.x, 0.12, a.z, nx, 0, nz, barrierWall);
-            pushVertex(barrierPositions, barrierNormals, barrierColors, b.x, height, b.z, nx, 0, nz, barrierWall);
-            pushVertex(barrierPositions, barrierNormals, barrierColors, a.x, height, a.z, nx, 0, nz, barrierWall);
-            pushFlatQuad(barrierPositions, barrierNormals, barrierColors, a, b, height + 0.02, 0.9, barrierTop);
-          }
-        }
+  private buildNamePlates(): void {
+    const wanted = [
+      "齐鲁工业大学图书馆",
+      "艺体中心",
+      "行政楼",
+      "第三食堂",
+      "校医院",
+      "第二食堂",
+      "工程训练中心",
+      "1#教学楼",
+    ];
+    const targets: BuildingInfo[] = [];
+    for (const name of wanted) {
+      for (const info of this.buildingInfos.values()) {
+        if (info.name === name) targets.push(info);
       }
     }
-
-    if (waterGeometries.length > 0) {
-      const merged = mergeGeometries(waterGeometries);
-      waterGeometries.forEach((geometry) => geometry.dispose());
-      if (merged) {
-        const water = new THREE.Mesh(
-          merged,
-          new THREE.MeshBasicMaterial({
-            color: 0x6cb8cc,
-            transparent: true,
-            opacity: 0.88,
-          }),
-        );
-        this.scene.add(water);
+    if (!targets.length) return;
+    const canvas = document.createElement("canvas");
+    canvas.width = 1024;
+    canvas.height = targets.length * 128;
+    const ctx = canvas.getContext("2d")!;
+    targets.forEach((info, i) => {
+      const y = i * 128;
+      const grad = ctx.createLinearGradient(0, y, 0, y + 128);
+      grad.addColorStop(0, "#d8b478");
+      grad.addColorStop(0.52, "#c59a55");
+      grad.addColorStop(1, "#a87b3c");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, y, 1024, 128);
+      ctx.strokeStyle = "#6b481d";
+      ctx.lineWidth = 6;
+      ctx.strokeRect(6, y + 6, 1012, 116);
+      ctx.fillStyle = "#39230f";
+      ctx.font = 'bold 74px "KaiTi", serif';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(info.name.replace("齐鲁工业大学", ""), 512, y + 68, 930);
+    });
+    const map = new THREE.CanvasTexture(canvas);
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.anisotropy = 4;
+    const positions: number[] = [];
+    const uvs: number[] = [];
+    targets.forEach((info, cell) => {
+      if (!info.door) return;
+      const door = this.toScene(info.door.x, info.door.y);
+      const nx = door.x - info.centerX,
+        nz = door.z - info.centerZ;
+      const len = Math.hypot(nx, nz) || 1;
+      const ox = nx / len,
+        oz = nz / len;
+      const tx = -oz,
+        tz = ox;
+      const cx = door.x + ox * 0.09,
+        cz = door.z + oz * 0.09;
+      const half = 1.62;
+      const y0 = BASE_Y + 3.02,
+        y1 = y0 + 0.5;
+      const v1 = 1 - cell / targets.length,
+        v0 = 1 - (cell + 1) / targets.length;
+      const corner = (s: number, y: number) => [cx + tx * half * s, y, cz + tz * half * s];
+      const [a0, a1, a2, a3] = [corner(-1, y0), corner(1, y0), corner(1, y1), corner(-1, y1)];
+      for (const [p, u, v] of [
+        [a0, 0, v0],
+        [a1, 1, v0],
+        [a2, 1, v1],
+        [a0, 0, v0],
+        [a2, 1, v1],
+        [a3, 0, v1],
+      ] as const) {
+        positions.push(p[0], p[1], p[2]);
+        uvs.push(u, v);
       }
-    }
-
-    for (const [color, geometries] of leisureByColor) {
-      const merged = mergeGeometries(geometries);
-      geometries.forEach((geometry) => geometry.dispose());
-      if (!merged) {
-        continue;
-      }
-      const mesh = new THREE.Mesh(merged, new THREE.MeshBasicMaterial({ color }));
-      this.scene.add(mesh);
-    }
-
-    if (barrierPositions.length > 0) {
-      const geometry = new THREE.BufferGeometry();
-      geometry.setAttribute("position", new THREE.Float32BufferAttribute(barrierPositions, 3));
-      geometry.setAttribute("normal", new THREE.Float32BufferAttribute(barrierNormals, 3));
-      geometry.setAttribute("color", new THREE.Float32BufferAttribute(barrierColors, 3));
-      const mesh = new THREE.Mesh(
+    });
+    if (!positions.length) return;
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+    this.scene.add(
+      new THREE.Mesh(
         geometry,
-        new THREE.MeshBasicMaterial({
-          vertexColors: true,
-          side: THREE.DoubleSide,
-        }),
-      );
-      this.scene.add(mesh);
-    }
-
-    // 建筑基底环境光遮蔽（AO）贴片：用一圈略扩大的深色轮廓替代实时阴影，零逐帧开销。
-    const aoPositions: number[] = [];
-    const aoNormals: number[] = [];
-    const aoColors: number[] = [];
-    const aoColor = new THREE.Color(0x4a463c);
-    for (const building of this.graph.buildings) {
-      const ring = cleanRing(building.footprint);
-      if (ring.length < 3) {
-        continue;
-      }
-      const ringXZ = ring.map((point) => this.toScene(point.x, point.y));
-      const center = this.toScene(building.centroid.x, building.centroid.y);
-      const expanded = ringXZ.map((point) => ({
-        x: center.x + (point.x - center.x) * 1.035,
-        z: center.z + (point.z - center.z) * 1.035,
-      }));
-      for (const face of triangulateRing(expanded)) {
-        for (const index of face) {
-          const point = expanded[index];
-          aoPositions.push(point.x, 0.035, point.z);
-          aoNormals.push(0, 1, 0);
-          aoColors.push(aoColor.r, aoColor.g, aoColor.b);
-        }
-      }
-    }
-    if (aoPositions.length > 0) {
-      const aoGeometry = new THREE.BufferGeometry();
-      aoGeometry.setAttribute("position", new THREE.Float32BufferAttribute(aoPositions, 3));
-      aoGeometry.setAttribute("normal", new THREE.Float32BufferAttribute(aoNormals, 3));
-      aoGeometry.setAttribute("color", new THREE.Float32BufferAttribute(aoColors, 3));
-      const aoMesh = new THREE.Mesh(
-        aoGeometry,
-        new THREE.MeshBasicMaterial({
-          vertexColors: true,
-          transparent: true,
-          opacity: 0.22,
-          depthWrite: false,
-        }),
-      );
-      aoMesh.renderOrder = 0;
-      this.scene.add(aoMesh);
-    }
+        new THREE.MeshBasicMaterial({ map, side: THREE.DoubleSide, toneMapped: false }),
+      ),
+    );
   }
 
-  private buildBuildings(geojson: CampusGeoJson): void {
-    const districtBuffers = new Map<CampusDistrictId, BucketBuffers>();
-    const districtRanges = new Map<CampusDistrictId, BuildingPickRange[]>();
-    for (const district of CAMPUS_DISTRICTS) {
-      districtBuffers.set(district.id, createBucketBuffers());
-      districtRanges.set(district.id, []);
-    }
-    const blockBuffers: BucketBuffers = createBucketBuffers();
-    const blockRanges: BuildingPickRange[] = [];
-    const wallColors = new Map<VisualCategory, THREE.Color>();
-    const roofColors = new Map<VisualCategory, THREE.Color>();
-    const windowColors = new Map<VisualCategory, THREE.Color>();
-    for (const category of Object.keys(CATEGORY_STYLE) as VisualCategory[]) {
-      wallColors.set(category, new THREE.Color(CATEGORY_STYLE[category].wall));
-      roofColors.set(category, new THREE.Color(CATEGORY_STYLE[category].roof));
-      windowColors.set(category, new THREE.Color(CATEGORY_STYLE[category].window));
-    }
-    void geojson;
-    void visualCategoryOf;
-    void pushBufferVertex;
-
+  private buildBuildings(): BuildingVisualMeta[] {
+    const landmarks = new Set(
+      [...this.graph.buildings]
+        .sort((a, b) => b.areaM2 - a.areaM2)
+        .slice(0, 15)
+        .map((b) => b.id),
+    );
+    this.heroId = buildCampusRouteScenario(this.graph, this.model)?.targetBuildingId ?? [...landmarks][0];
+    const metas: BuildingVisualMeta[] = [];
     for (const building of this.graph.buildings) {
-      const visual = visualCategory(building.category);
       const ring = cleanRing(building.footprint);
       if (ring.length < 3) {
         continue;
@@ -742,389 +563,163 @@ export class CampusRealScene3D {
       const center = this.toScene(building.centroid.x, building.centroid.y);
       const detail = this.detailMeta.get(building.id) ?? null;
       const district = this.districtByBuilding.get(building.id) ?? null;
-      const floorHeightM = detail?.floorHeightM ?? this.graph.options.floorHeightM;
+      const floorHeightM = detail?.floorHeightM ?? (building.category === "dormitory" ? 3.1 : 3.6);
       const levels = building.levels;
       const height = levels * floorHeightM * VERTICAL_SCALE;
       const roofY = BASE_Y + height;
-      const detailDoor: DetailedDoorPoint | null = detail
-        ? computeDetailedDoor(this.graph, building)
-        : null;
+      const detailDoor: DetailedDoorPoint | null = detail ? computeDetailedDoor(this.graph, building) : null;
       const door: (CampusDoorPoint & { source?: string }) | null = detail
         ? detailDoor
         : computeBuildingDoor(this.graph, building);
-      let doorEdgeIndex = -1;
-      let doorT = 0;
-      if (door) {
-        const nearest = nearestEdgeToPoint(ring, { x: door.x, y: door.y });
-        doorEdgeIndex = nearest.edgeIndex;
-        doorT = nearest.t;
-      }
       const info: BuildingInfo = {
         id: building.id,
         name: building.name,
         category: building.category,
-        visual,
         levels,
         height,
         roofY,
-        ring,
         ringXZ,
         centerX: center.x,
         centerZ: center.z,
         door,
-        doorEdgeIndex,
-        doorT,
         district,
         floorHeightM,
         enterable: detail !== null,
       };
       this.buildingInfos.set(building.id, info);
+      const entry = door && this.toScene(door.x, door.y);
+      const stadium = building.category === "sports" || /体育馆|艺体中心|礼堂/.test(building.name);
+      metas.push({
+        id: building.id,
+        footprint: ringXZ.map((p) => [p.x, p.z]),
+        levels,
+        floorHeight: floorHeightM,
+        isHero: building.id === this.heroId,
+        isLandmark: landmarks.has(building.id),
+        door: entry ? [entry.x, entry.z] : undefined,
+        hasNightGateLock: this.model.cardsByPeriod.night.get(building.id)?.nightLocked,
+        facadeTheme: stadium
+          ? "stadium_arc"
+          : building.category === "dormitory"
+            ? "dorm_balcony"
+            : building.category === "library" || /图书馆|重点实验室/.test(building.name)
+              ? "glass_library"
+              : building.category === "teaching" || building.id.charCodeAt(building.id.length - 1) % 2
+                ? "red_brick"
+                : "modern_teaching",
+        roofType: stadium ? "arch_stadium" : "flat_parapet",
+      });
+    }
+    return metas;
+  }
 
-      if (detail) {
-        const nodeA = this.graph.nodes.get(`${building.id}_f1_a`);
-        const nodeB = this.graph.nodes.get(`${building.id}_f1_b`);
-        const nodeMid = this.graph.nodes.get(`${building.id}_f1_mid`);
-        if (nodeA && nodeB && nodeMid) {
-          const doorScene: ScenePoint | null = door
-            ? this.toScene(door.x, door.y)
-            : null;
-          appendDetailedBuilding(
-            districtBuffers.get(detail.district)!,
-            districtRanges.get(detail.district)!,
-            this.graph,
-            {
+  private updateInteriorVisibility(): void {
+    if (this.routeInterior) this.routeInterior.visible = this.viewMode === "ground";
+    if (this.viewMode !== "ground" || this.routeInterior || !this.routeScenario) return;
+    const buffers = createBucketBuffers();
+    const ids = new Set(this.routeScenario.nodes.map((n) => n.buildingId));
+    for (const building of this.graph.buildings) {
+      if (!ids.has(building.id)) continue;
+      const info = this.buildingInfos.get(building.id);
+      const detail = this.detailMeta.get(building.id);
+      if (!info || !detail) continue;
+      const { ringXZ, centerX, centerZ, door } = info;
+      const detailDoor = computeDetailedDoor(this.graph, building);
+      const nodeA = this.graph.nodes.get(`${building.id}_f1_a`);
+      const nodeB = this.graph.nodes.get(`${building.id}_f1_b`);
+      const nodeMid = this.graph.nodes.get(`${building.id}_f1_mid`);
+      if (nodeA && nodeB && nodeMid) {
+        const doorScene: ScenePoint | null = door ? this.toScene(door.x, door.y) : null;
+        appendDetailedBuilding(
+          buffers,
+          [],
+          this.graph,
+          {
             building,
             detail,
             ringXZ,
-            centerX: center.x,
-            centerZ: center.z,
+            centerX,
+            centerZ,
             door: detailDoor,
-            doorEdgeIndex,
-            doorT,
+            doorEdgeIndex: -1,
+            doorT: 0,
             baseY: BASE_Y,
             axisA: this.toScene(nodeA.x, nodeA.y),
             axisB: this.toScene(nodeB.x, nodeB.y),
             axisMid: this.toScene(nodeMid.x, nodeMid.y),
             doorScene,
           },
-          );
-          continue;
-        }
-      }
-
-      // 其余楼宇：仅外观体块（不建室内，界面标注“仅外观”）。
-      const solid = blockBuffers.solid;
-      const wallColor = wallColors.get(visual)!;
-      const roofColor = roofColors.get(visual)!;
-      const windowColor = windowColors.get(visual)!;
-      const startFace = solid.positions.length / 9;
-      const doorHeight = Math.min(3.2, height * 0.55);
-      const floorVisualHeight = floorHeightM * VERTICAL_SCALE;
-      const doorFrameColor = new THREE.Color(0x6b5b4b);
-      for (let i = 0; i < ringXZ.length; i += 1) {
-        const a = ringXZ[i];
-        const b = ringXZ[(i + 1) % ringXZ.length];
-        const dx = b.x - a.x;
-        const dz = b.z - a.z;
-        const len = Math.hypot(dx, dz);
-        if (len < 0.05) {
-          continue;
-        }
-        let nx = -dz / len;
-        let nz = dx / len;
-        const midX = (a.x + b.x) / 2;
-        const midZ = (a.z + b.z) / 2;
-        if (nx * (midX - center.x) + nz * (midZ - center.z) < 0) {
-          nx = -nx;
-          nz = -nz;
-        }
-        const addWindows = (from: SceneXZ, to: SceneXZ, skipGroundFloor: boolean): void => {
-          const edgeLen = Math.hypot(to.x - from.x, to.z - from.z);
-          if (edgeLen < 4.5) {
-            return;
-          }
-          const offset = 0.09;
-          const windowFrom: SceneXZ = {
-            x: from.x + (to.x - from.x) * 0.16 + nx * offset,
-            z: from.z + (to.z - from.z) * 0.16 + nz * offset,
-          };
-          const windowTo: SceneXZ = {
-            x: from.x + (to.x - from.x) * 0.84 + nx * offset,
-            z: from.z + (to.z - from.z) * 0.84 + nz * offset,
-          };
-          for (let floor = skipGroundFloor ? 1 : 0; floor < levels; floor += 1) {
-            const y0 = BASE_Y + floor * floorVisualHeight + floorVisualHeight * 0.3;
-            const y1 = BASE_Y + floor * floorVisualHeight + floorVisualHeight * 0.68;
-            pushQuad(
-              solid.positions,
-              solid.normals,
-              solid.colors,
-              windowFrom,
-              windowTo,
-              y0,
-              y1,
-              nx,
-              0,
-              nz,
-              windowColor,
-            );
-          }
-        };
-        if (i === doorEdgeIndex) {
-          const gapHalf = Math.min(0.42, 1.4 / Math.max(0.1, len));
-          const t0 = Math.max(0, doorT - gapHalf);
-          const t1 = Math.min(1, doorT + gapHalf);
-          const at = (t: number): SceneXZ => ({
-            x: a.x + dx * t,
-            z: a.z + dz * t,
-          });
-          if (t0 > 0.001) {
-            pushQuad(solid.positions, solid.normals, solid.colors, a, at(t0), BASE_Y, roofY, nx, 0, nz, wallColor);
-          }
-          if (t1 < 0.999) {
-            pushQuad(solid.positions, solid.normals, solid.colors, at(t1), b, BASE_Y, roofY, nx, 0, nz, wallColor);
-          }
-          if (roofY > BASE_Y + doorHeight + 0.05) {
-            pushQuad(
-              solid.positions,
-              solid.normals,
-              solid.colors,
-              at(t0),
-              at(t1),
-              BASE_Y + doorHeight,
-              roofY,
-              nx,
-              0,
-              nz,
-              wallColor,
-            );
-          }
-          const frameOffset = 0.12;
-          const frameNx = nx * frameOffset;
-          const frameNz = nz * frameOffset;
-          const framePoint = (t: number): SceneXZ => ({
-            x: a.x + dx * t + frameNx,
-            z: a.z + dz * t + frameNz,
-          });
-          const postT = 0.38 / Math.max(0.1, len);
-          const frameTop = BASE_Y + doorHeight + 0.34;
-          pushQuad(
-            solid.positions,
-            solid.normals,
-            solid.colors,
-            framePoint(Math.max(0, t0 - postT)),
-            framePoint(t0),
-            BASE_Y,
-            frameTop,
-            nx,
-            0,
-            nz,
-            doorFrameColor,
-          );
-          pushQuad(
-            solid.positions,
-            solid.normals,
-            solid.colors,
-            framePoint(t1),
-            framePoint(Math.min(1, t1 + postT)),
-            BASE_Y,
-            frameTop,
-            nx,
-            0,
-            nz,
-            doorFrameColor,
-          );
-          pushQuad(
-            solid.positions,
-            solid.normals,
-            solid.colors,
-            framePoint(t0),
-            framePoint(t1),
-            BASE_Y + doorHeight,
-            frameTop,
-            nx,
-            0,
-            nz,
-            doorFrameColor,
-          );
-          addWindows(a, b, true);
-        } else {
-          pushQuad(solid.positions, solid.normals, solid.colors, a, b, BASE_Y, roofY, nx, 0, nz, wallColor);
-          addWindows(a, b, false);
-        }
-      }
-      for (const face of triangulateRing(ringXZ)) {
-        for (const index of face) {
-          const point = ringXZ[index];
-          pushVertex(
-            solid.positions,
-            solid.normals,
-            solid.colors,
-            point.x,
-            roofY + 0.06,
-            point.z,
-            0,
-            1,
-            0,
-            roofColor,
-          );
-        }
-      }
-      const endFace = solid.positions.length / 9;
-      blockRanges.push({ bucket: "solid", startFace, endFace, buildingId: building.id });
-    }
-
-    const materialFor = (bucket: "solid" | "glass" | "interior"): THREE.Material =>
-      bucket === "glass"
-        ? new THREE.MeshBasicMaterial({
-            vertexColors: true,
-          })
-        : bucket === "interior"
-          ? new THREE.MeshBasicMaterial({
-              vertexColors: true,
-              side: THREE.DoubleSide,
-            })
-          : new THREE.MeshBasicMaterial({
-              vertexColors: true,
-            });
-
-    const addBucketMesh = (
-      name: string,
-      buffer: BucketBuffers,
-      bucket: "solid" | "glass" | "interior",
-      ranges: BuildingPickRange[],
-    ): THREE.Mesh | null => {
-      const data = buffer[bucket];
-      if (data.positions.length === 0) {
-        return null;
-      }
-      const geometry = new THREE.BufferGeometry();
-      geometry.setAttribute("position", new THREE.Float32BufferAttribute(data.positions, 3));
-      geometry.setAttribute("normal", new THREE.Float32BufferAttribute(data.normals, 3));
-      geometry.setAttribute("color", new THREE.Float32BufferAttribute(data.colors, 3));
-      geometry.computeBoundingSphere();
-      const mesh = new THREE.Mesh(geometry, materialFor(bucket));
-      mesh.name = name;
-      this.scene.add(mesh);
-      const pickRanges: PickRange[] = ranges
-        .filter((range) => range.bucket === bucket)
-        .map((range) => ({
-          startFace: range.startFace,
-          endFace: range.endFace,
-          buildingId: range.buildingId,
-        }));
-      this.buildingMeshes.push({ mesh, ranges: pickRanges });
-      return mesh;
-    };
-
-    for (const district of CAMPUS_DISTRICTS) {
-      const buffers = districtBuffers.get(district.id)!;
-      const ranges = districtRanges.get(district.id)!;
-      const solidMesh = addBucketMesh(`buildings-${district.id}-solid`, buffers, "solid", ranges);
-      if (solidMesh) {
-        this.districtSolidMeshes.set(district.id, solidMesh);
-      }
-      const glassMesh = addBucketMesh(`buildings-${district.id}-glass`, buffers, "glass", ranges);
-      if (glassMesh) {
-        this.districtGlassMeshes.set(district.id, glassMesh);
-      }
-      const interiorMesh = addBucketMesh(
-        `buildings-${district.id}-interior`,
-        buffers,
-        "interior",
-        ranges,
-      );
-      if (interiorMesh) {
-        interiorMesh.visible = false;
-        this.districtInteriorMeshes.set(district.id, interiorMesh);
+          true,
+        );
       }
     }
-    this.blockSolidMesh = addBucketMesh(
-      "buildings-block-solid",
-      blockBuffers,
-      "solid",
-      blockRanges,
-    );
-  }
-
-  private updateInteriorVisibility(): void {
-    const ground = this.viewMode === "ground";
-    let visibleDistrict: CampusDistrictId | null = null;
-    if (ground) {
-      if (this.activeDistrict !== "all") {
-        visibleDistrict = this.activeDistrict;
-      } else {
-        const targetId = this.routeScenario?.targetBuildingId;
-        visibleDistrict = targetId ? (this.districtByBuilding.get(targetId) ?? "teaching") : "teaching";
-      }
-    }
-    for (const district of CAMPUS_DISTRICTS) {
-      const id = district.id;
-      const solid = this.districtSolidMeshes.get(id);
-      const glass = this.districtGlassMeshes.get(id);
-      const interior = this.districtInteriorMeshes.get(id);
-      if (solid) {
-        solid.visible = !ground || id === visibleDistrict;
-      }
-      if (glass) {
-        glass.visible = !ground || id === visibleDistrict;
-      }
-      if (interior) {
-        interior.visible = ground && id === visibleDistrict;
-      }
-    }
-    if (this.blockSolidMesh) {
-      this.blockSolidMesh.visible = !ground;
-    }
-  }
-
-  private buildRoads(geojson: CampusGeoJson): void {
-    const positions: number[] = [];
-    const normals: number[] = [];
-    const colors: number[] = [];
-    for (const feature of geojson.features) {
-      const properties = feature.properties ?? {};
-      const highway = typeof properties.highway === "string" ? properties.highway : "";
-      if (!highway) {
-        continue;
-      }
-      const style = ROAD_STYLE[highway] ?? ROAD_STYLE.unclassified;
-      const color = new THREE.Color(style.color);
-      const casing = style.casing !== undefined ? new THREE.Color(style.casing) : null;
-      for (const line of lineCoords(feature.geometry)) {
-        if (line.length < 2) {
-          continue;
-        }
-        const projected = line.map(([lon, lat]) => {
-          const p = this.projectLonLat(lon, lat);
-          return this.toScene(p.x, p.y);
-        });
-        for (let i = 1; i < projected.length; i += 1) {
-          const a = projected[i - 1];
-          const b = projected[i];
-          if (casing) {
-            pushFlatQuad(positions, normals, colors, a, b, style.y - 0.015, style.width + 2.4, casing);
-          }
-          pushFlatQuad(positions, normals, colors, a, b, style.y, style.width, color);
-        }
-      }
-    }
-    if (positions.length === 0) {
-      return;
-    }
+    const data = buffers.interior;
     const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-    geometry.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
-    geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
-    geometry.computeBoundingSphere();
-    const mesh = new THREE.Mesh(
+    geometry.setAttribute("position", new THREE.Float32BufferAttribute(data.positions, 3));
+    geometry.setAttribute("color", new THREE.Float32BufferAttribute(data.colors, 3));
+    geometry.computeVertexNormals();
+    this.routeInterior = new THREE.Mesh(
       geometry,
-      new THREE.MeshBasicMaterial({
-        vertexColors: true,
-        side: THREE.DoubleSide,
-      }),
+      // 室内改为受光材质：踏步、墙裙与扶手产生明暗层次，不再是纯平白块
+      new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, emissive: 0x8b8578 }),
     );
-    this.scene.add(mesh);
+    this.routeGroup.add(this.routeInterior);
+  }
+
+  setVisualMode(mode: "realistic" | "tactical", immediate = false): void {
+    document.documentElement.dataset.visualMode = this.host.dataset.visualMode = mode;
+    this.scanStart = immediate ? -Infinity : performance.now();
+    this.environment.setVisualMode(mode, immediate);
+    if (immediate) this.applyMix(mode === "tactical" ? 1 : 0);
+  }
+
+  private applyMix(mix: number): void {
+    const value = mix.toFixed(3);
+    if (this.host.dataset.mix === value) return;
+    this.host.dataset.mix = value;
+    this.factory.setTacticalMix(mix);
+    this.danger.visible = mix > 0;
+    this.danger.material.opacity = mix * 0.72;
+  }
+
+  toggleExplode(): void {
+    const hero = this.buildingInfos.get(this.heroId);
+    if (!hero || this.viewMode === "ground") return;
+    this.exploded = !this.exploded;
+    this.factory.setExplodeFactor(this.exploded ? 2.6 : 1);
+    this.host.dataset.exploded = String(this.exploded);
+    this.sceneDirty = true;
+    this.renderer.shadowMap.needsUpdate = true;
+    if (this.exploded) {
+      this.dive = undefined;
+      this.plan = false;
+      this.controls.enableRotate = true;
+      this.controls.target.set(hero.centerX, hero.height / 2, hero.centerZ);
+      const span = Math.max(
+        65,
+        ...hero.ringXZ.map((p) => Math.hypot(p.x - hero.centerX, p.z - hero.centerZ)),
+      );
+      this.camera.position.copy(this.controls.target).add(new THREE.Vector3(span, span * 1.3, span * 2.4));
+      this.controls.update();
+    } else this.focusDistrictCamera(this.viewMode);
+  }
+
+  togglePlan(): void {
+    if (this.viewMode === "ground") this.setViewMode("oblique");
+    if (this.exploded) this.toggleExplode();
+    this.plan = !this.plan;
+    this.controls.enableRotate = !this.plan;
+    const { distance, cx, cz } = this.fitMetrics();
+    this.controls.target.set(cx, 0, cz);
+    this.dive = {
+      start: performance.now(),
+      from: this.camera.position.clone(),
+      to: this.plan
+        ? new THREE.Vector3(cx, distance, cz + 0.01)
+        : new THREE.Vector3(cx, distance * 0.58, cz + distance * 0.58),
+    };
+    this.viewMode = this.plan ? "top" : "oblique";
+    this.host.dataset.viewMode = this.viewMode;
   }
 
   private buildDistrictOverlay(): void {
@@ -1172,7 +767,7 @@ export class CampusRealScene3D {
   private buildHeatMeshes(): void {
     for (const [periodId, points] of Object.entries(this.model.heatByPeriod) as [
       PeriodId,
-      typeof this.model.heatByPeriod[PeriodId],
+      (typeof this.model.heatByPeriod)[PeriodId],
     ][]) {
       const positions: number[] = [];
       const colors: number[] = [];
@@ -1221,8 +816,8 @@ export class CampusRealScene3D {
           varying vec2 vUv;
           void main() {
             float d = length(vUv - 0.5) * 2.0;
-            float falloff = smoothstep(1.0, 0.05, d);
-            gl_FragColor = vec4(vColor, falloff * 0.62);
+            float falloff = 1.0 - smoothstep(0.05, 1.0, d);
+            gl_FragColor = vec4(vColor, falloff * 0.22);
           }
         `,
       });
@@ -1235,14 +830,36 @@ export class CampusRealScene3D {
     }
   }
 
+  private readonly markers = new THREE.Group();
+  private readonly gate = new THREE.Vector3();
+  private cabinet?: THREE.Vector3;
+
+  focusFixture(kind: "gate" | "aed"): void {
+    const target = kind === "gate" ? this.gate : this.cabinet;
+    if (!target) return;
+    this.controls.minDistance = 1;
+    this.controls.target.copy(target);
+    this.controls.target.y += kind === "gate" ? 3.7 : 0.93;
+    this.camera.position
+      .copy(target)
+      .add(kind === "gate" ? new THREE.Vector3(3, 4.3, 26) : new THREE.Vector3(0.94, 1.32, 2.95));
+    this.controls.update();
+    this.sceneDirty = true;
+  }
+
   private buildCandidates(): void {
+    const p = this.projectLonLat(...entrance);
+    const gate = this.toScene(p.x, p.y);
+    this.gate.set(gate.x, 0, gate.z);
+    this.scene.add(campusGate(this.gate), this.markers);
+    const positions: THREE.Vector3[] = [];
     const indoorCandidates = this.graph.candidates.filter((c) => c.kind === "indoor");
     const outdoorCandidates = this.graph.candidates.filter((c) => c.kind === "outdoor");
 
     if (indoorCandidates.length > 0) {
-      const geometry = new THREE.OctahedronGeometry(3.4, 0);
+      const geometry = new THREE.OctahedronGeometry(6, 0);
       geometry.scale(1, 1.5, 1);
-      const material = new THREE.MeshBasicMaterial({ color: 0x2f6fa8 });
+      const material = new THREE.MeshBasicMaterial({ color: 0x10b981, toneMapped: false, fog: false });
       const mesh = new THREE.InstancedMesh(geometry, material, indoorCandidates.length);
       const matrix = new THREE.Matrix4();
       indoorCandidates.forEach((candidate, index) => {
@@ -1258,15 +875,15 @@ export class CampusRealScene3D {
       });
       mesh.instanceMatrix.needsUpdate = true;
       mesh.frustumCulled = false;
-      this.scene.add(mesh);
+      this.markers.add(mesh);
     }
 
     if (outdoorCandidates.length > 0) {
       const pillarGeometry = new THREE.CylinderGeometry(1.3, 1.8, 13, 8);
       const pillarMaterial = new THREE.MeshBasicMaterial({ color: 0x0f8a68 });
       const pillars = new THREE.InstancedMesh(pillarGeometry, pillarMaterial, outdoorCandidates.length);
-      const capGeometry = new THREE.OctahedronGeometry(3.2, 0);
-      const capMaterial = new THREE.MeshBasicMaterial({ color: 0x18a67c });
+      const capGeometry = new THREE.OctahedronGeometry(6, 0);
+      const capMaterial = new THREE.MeshBasicMaterial({ color: 0x10b981, toneMapped: false, fog: false });
       const caps = new THREE.InstancedMesh(capGeometry, capMaterial, outdoorCandidates.length);
       const matrix = new THREE.Matrix4();
       outdoorCandidates.forEach((candidate, index) => {
@@ -1284,7 +901,7 @@ export class CampusRealScene3D {
       caps.instanceMatrix.needsUpdate = true;
       pillars.frustumCulled = false;
       caps.frustumCulled = false;
-      this.scene.add(pillars, caps);
+      this.markers.add(pillars, caps);
     }
 
     const robustIds = new Set(this.model.analysis.robustPlan.selectedNodeIds);
@@ -1298,12 +915,11 @@ export class CampusRealScene3D {
       }
       const scene = this.toScene(node.x, node.y);
       const info = candidate.buildingId ? this.buildingInfos.get(candidate.buildingId) : undefined;
-      const y =
-        candidate.kind === "indoor" ? (info?.roofY ?? 18) + 6 : BASE_Y + 15;
+      const y = candidate.kind === "indoor" ? (info?.roofY ?? 18) + 6 : BASE_Y + 15;
       const ring = new THREE.Mesh(
         new THREE.TorusGeometry(7, 1.0, 8, 28),
         new THREE.MeshBasicMaterial({
-          color: 0xffb020,
+          color: 0x10b981,
           transparent: true,
           opacity: 0.95,
           depthTest: false,
@@ -1313,7 +929,13 @@ export class CampusRealScene3D {
       ring.rotation.x = Math.PI / 2;
       ring.position.set(scene.x, y, scene.z);
       ring.renderOrder = 9;
-      this.scene.add(ring);
+      this.markers.add(ring);
+      const base =
+        candidate.kind === "outdoor"
+          ? this.environment.roadside(scene.x, scene.z)
+          : new THREE.Vector3(scene.x, this.floorYFromNode(node), scene.z);
+      positions.push(base);
+      if (!this.cabinet || candidate.kind === "outdoor") this.cabinet = base;
 
       const label = document.createElement("span");
       label.className = "campus-3d-label";
@@ -1324,11 +946,12 @@ export class CampusRealScene3D {
         world: new THREE.Vector3(scene.x, y + 9, scene.z),
       });
     }
+    if (positions.length) this.scene.add(cabinets(positions));
   }
 
   private floorYFromNode(node: CampusGraphNode): number {
     if (node.buildingId && node.floor) {
-      const meta = this.detailMeta.get(node.buildingId);
+      const meta = this.buildingInfos.get(node.buildingId);
       if (meta) {
         return BASE_Y + (node.floor - 1) * meta.floorHeightM;
       }
@@ -1343,6 +966,12 @@ export class CampusRealScene3D {
         child.geometry.dispose();
         const materials = Array.isArray(child.material) ? child.material : [child.material];
         materials.forEach((material) => material.dispose());
+      }
+    }
+    for (const part of this.runner.children) {
+      if (part instanceof THREE.Mesh) {
+        part.geometry.dispose();
+        (part.material as THREE.Material).dispose();
       }
     }
     this.runner.clear();
@@ -1375,9 +1004,7 @@ export class CampusRealScene3D {
   } {
     const points: THREE.Vector3[] = [];
     const indoor: boolean[] = [];
-    const nodePoint = (
-      node: CampusGraphNode,
-    ): { x: number; y: number; z: number; indoor: boolean } => {
+    const nodePoint = (node: CampusGraphNode): { x: number; y: number; z: number; indoor: boolean } => {
       const scene = this.toScene(node.x, node.y);
       return {
         x: scene.x,
@@ -1444,6 +1071,7 @@ export class CampusRealScene3D {
   }
 
   private buildRoute(): void {
+    this.routeInterior = undefined;
     this.clearRouteGroup();
     const district = this.activeDistrict;
     const primary =
@@ -1475,17 +1103,42 @@ export class CampusRealScene3D {
     }
     this.routeTotalLength = total;
 
-    const line = new THREE.Line(
-      new THREE.BufferGeometry().setFromPoints(points),
-      new THREE.LineBasicMaterial({ color: 0xff7a1a, toneMapped: false }),
+    const ribbon: number[] = [];
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1],
+        b = points[i];
+      const side = new THREE.Vector3(b.z - a.z, 0, a.x - b.x)
+        .normalize()
+        .multiplyScalar(waypoints.indoor[i] ? 0.065 : 0.135);
+      for (const [p, sign] of [
+        [a, -1],
+        [a, 1],
+        [b, 1],
+        [a, -1],
+        [b, 1],
+        [b, -1],
+      ] as const)
+        ribbon.push(p.x + side.x * sign, p.y + 0.018, p.z + side.z * sign);
+    }
+    const pathGeometry = new THREE.BufferGeometry();
+    pathGeometry.setAttribute("position", new THREE.Float32BufferAttribute(ribbon, 3));
+    const line = new THREE.Mesh(
+      pathGeometry,
+      new THREE.MeshBasicMaterial({
+        color: 0xffab52,
+        transparent: true,
+        opacity: 0.88,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      }),
     );
     line.renderOrder = 4;
     this.routeGroup.add(line);
 
     // 沿真实路径的发光面包屑：只显示跑动者前方的路段，避免近景大色块
     const dots = new THREE.InstancedMesh(
-      new THREE.SphereGeometry(0.16, 6, 5),
-      new THREE.MeshBasicMaterial({ color: 0xff8a24, toneMapped: false }),
+      new THREE.ConeGeometry(0.32, 0.84, 3).rotateX(Math.PI / 2).scale(1, 0.12, 1),
+      new THREE.MeshBasicMaterial({ color: 0xffe1a8, toneMapped: false }),
       this.routeDotMax,
     );
     dots.frustumCulled = false;
@@ -1493,13 +1146,53 @@ export class CampusRealScene3D {
     this.routeDots = dots;
     this.routeGroup.add(dots);
 
-    const bodyMat = new THREE.MeshBasicMaterial({ color: 0xff7a1a, toneMapped: false });
-    const headMat = new THREE.MeshBasicMaterial({ color: 0xfff2d0, toneMapped: false });
-    const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.28, 0.85, 4, 8), bodyMat);
-    body.position.y = 0.82;
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.23, 10, 8), headMat);
-    head.position.y = 1.52;
+    const basic = (color: number) => new THREE.MeshBasicMaterial({ color, toneMapped: false });
+    const paint = (g: THREE.BufferGeometry, color: number) => {
+      const c = new THREE.Color(color);
+      const attr = new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 3), 3);
+      for (let i = 0; i < attr.count; i += 1) attr.setXYZ(i, c.r, c.g, c.b);
+      g.setAttribute("color", attr);
+      return g;
+    };
+    const limbMat = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false });
+    const bodyMat = basic(0xff7a1a);
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.2, 0.69, 10), bodyMat);
+    body.position.y = 0.96;
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.185, 12, 8), basic(0xfff2d0));
+    head.position.y = 1.48;
     this.runner.add(body, head);
+    for (const side of [-1, 1]) {
+      // 裤腿与跑鞋合并为单个顶点色网格，保持每帧绘制次数不变
+      const leg = new THREE.Mesh(
+        mergeGeometries([
+          paint(new THREE.BoxGeometry(0.135, 0.64, 0.16), 0x263c4c),
+          paint(new THREE.BoxGeometry(0.155, 0.075, 0.27).translate(0, -0.3, 0.055), 0x141d24),
+        ]),
+        limbMat,
+      );
+      leg.position.set(side * 0.115, 0.32, 0);
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.135, 0.54, 0.16), bodyMat);
+      arm.position.set(side * 0.285, 0.965, 0);
+      this.runner.add(leg, arm);
+    }
+    // 急救包、医疗十字、头盔与反光背心合并为一次绘制
+    const gear = mergeGeometries([
+      paint(new THREE.BoxGeometry(0.4, 0.47, 0.17).translate(0, 1, -0.24), 0xb72729),
+      paint(new THREE.BoxGeometry(0.23, 0.065, 0.015).translate(0, 1, -0.34), 0xfff2d0),
+      paint(new THREE.BoxGeometry(0.065, 0.23, 0.015).translate(0, 1, -0.34), 0xfff2d0),
+      paint(
+        new THREE.SphereGeometry(0.205, 14, 8, 0, Math.PI * 2, 0, Math.PI * 0.56).translate(0, 1.49, 0),
+        0xffd23f,
+      ),
+      paint(new THREE.CylinderGeometry(0.235, 0.235, 0.035, 14, 1, true).translate(0, 1.5, 0), 0xe8b021),
+      paint(new THREE.CylinderGeometry(0.268, 0.218, 0.3, 10, 1, true).translate(0, 1.11, 0), 0xf6f8f2),
+    ]);
+    this.runner.add(
+      new THREE.Mesh(
+        gear,
+        new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, toneMapped: false }),
+      ),
+    );
     this.routeGroup.add(this.runner);
     this.updateRouteVisual();
   }
@@ -1508,6 +1201,7 @@ export class CampusRealScene3D {
     if (district !== "all" && !CAMPUS_DISTRICTS.some((item) => item.id === district)) {
       return;
     }
+    this.sceneDirty = true;
     this.activeDistrict = district;
     this.host.dataset.district = district;
     this.updateDistrictOverlay();
@@ -1699,10 +1393,14 @@ export class CampusRealScene3D {
       };
     }
     const clamped = Math.max(0, Math.min(this.routeTotalLength, distance));
-    let index = 1;
-    while (index < this.routeCumulative.length - 1 && this.routeCumulative[index] < clamped) {
-      index += 1;
+    let low = 1;
+    let high = this.routeCumulative.length - 1;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (this.routeCumulative[middle] < clamped) low = middle + 1;
+      else high = middle;
     }
+    const index = low;
     const startDist = this.routeCumulative[index - 1];
     const endDist = this.routeCumulative[index];
     const span = Math.max(1e-6, endDist - startDist);
@@ -1716,7 +1414,11 @@ export class CampusRealScene3D {
     } else {
       direction.normalize();
     }
-    return { point, direction, indoor: (this.routeIndoor[index - 1] ?? false) || (this.routeIndoor[index] ?? false) };
+    return {
+      point,
+      direction,
+      indoor: (this.routeIndoor[index - 1] ?? false) || (this.routeIndoor[index] ?? false),
+    };
   }
 
   private updateGroundCamera(): void {
@@ -1726,33 +1428,104 @@ export class CampusRealScene3D {
     const distance = this.routeProgress * this.routeTotalLength;
     const current = this.sampleRouteAt(distance);
     const inside = current.indoor;
-    const backDistance = inside ? 4.6 : 18;
-    const aheadDistance = inside ? 9.5 : 32;
+    if (!inside) this.wayfindingText = "";
+    else if (this.routeScenario && Math.abs(this.routeProgress - this.lastWayfindingProgress) > 0.003) {
+      this.lastWayfindingProgress = this.routeProgress;
+      let nearest = Infinity;
+      for (const node of this.routeScenario.nodes) {
+        if (!node.buildingId || node.layer !== "indoor") continue;
+        const p = this.toScene(node.x, node.y);
+        const dist = (current.point.x - p.x) ** 2 + (current.point.z - p.z) ** 2;
+        const info = this.buildingInfos.get(node.buildingId);
+        if (!info || dist >= nearest) continue;
+        nearest = dist;
+        const level = (current.point.y - BASE_Y - 0.14) / info.floorHeightM + 1;
+        const floor = THREE.MathUtils.clamp(Math.round(level), 1, info.levels);
+        const climbing = Math.abs(current.direction.y) > 0.1 && info.levels > 1;
+        const lower = THREE.MathUtils.clamp(Math.floor(level + 0.0001), 1, info.levels - 1);
+        const text = climbing
+          ? current.direction.y > 0
+            ? `${lower}F → ${lower + 1}F`
+            : `${lower + 1}F → ${lower}F`
+          : `${floor}F`;
+        this.wayfindingText = `${info.name} · ${text}`;
+      }
+    }
+    if (this.host.dataset.wayfinding !== this.wayfindingText) this.host.dataset.wayfinding = this.wayfindingText;
+    if (this.routeInterior) {
+      const interiorVisible =
+        inside ||
+        this.sampleRouteAt(Math.min(distance + 30, this.routeTotalLength)).indoor ||
+        this.sampleRouteAt(Math.max(distance - 12, 0)).indoor;
+      if (this.routeInterior.visible !== interiorVisible) this.routeInterior.visible = interiorVisible;
+    }
+    const backDistance = inside ? 0.35 : 10;
+    const aheadDistance = inside ? 2.4 : 19;
     const back = this.sampleRouteAt(Math.max(0, distance - backDistance));
     const ahead = this.sampleRouteAt(Math.min(this.routeTotalLength, distance + aheadDistance));
     this.runner.position.copy(current.point);
-    this.camera.fov = inside ? 72 : 68;
-    this.camera.near = 0.08;
-    this.camera.far = 4000;
+    this.runner.position.y += Math.abs(Math.sin(distance * 3.6)) * 0.055;
+    this.runner.visible = !inside && distance > 2;
+    const stride = Math.sin(distance * 3.6);
+    this.environment.setRunnerShadow(this.runner.visible ? current.point : null, stride);
+    for (let i = 2; i < 6; i++) {
+      const limb = this.runner.children[i];
+      const arm = i === 3 || i === 5;
+      limb.position.z = (i === 2 || i === 5 ? 1 : -1) * stride * (arm ? 0.2 : 0.155);
+      limb.rotation.x = -limb.position.z * (arm ? 2.1 : 2.6);
+    }
+    this.runner.rotation.y = Math.atan2(current.direction.x, current.direction.z);
+    const fov = inside ? 72 : 68;
+    if (this.camera.fov !== fov || this.camera.near !== 0.08 || this.camera.far !== 450) {
+      this.camera.fov = fov;
+      this.camera.near = 0.08;
+      this.camera.far = 450;
+      this.camera.updateProjectionMatrix();
+    }
     this.camera.up.set(0, 1, 0);
     this.camera.position.set(back.point.x, back.point.y + (inside ? 1.66 : 1.78), back.point.z);
-    this.camera.lookAt(ahead.point.x, ahead.point.y + (inside ? 1.05 : 1.12), ahead.point.z);
-    this.camera.updateProjectionMatrix();
+    const targetY = inside
+      ? back.point.y + 1.38 + THREE.MathUtils.clamp(ahead.point.y - back.point.y, -1.4, 1.4)
+      : ahead.point.y + 1.12;
+    this.camera.lookAt(ahead.point.x, targetY, ahead.point.z);
 
     if (this.routeDots) {
       const matrix = new THREE.Matrix4();
       const startDistance = distance + 2;
+      if (this.routeDotLodTime < performance.now() && !this.routePaused) {
+        this.routeDotStride = this.currentFps < 25 ? 3 : this.currentFps < 32 ? 2 : 1;
+        this.routeDotLodTime = performance.now() + 500;
+      }
+      let dotDirty = false;
       for (let i = 0; i < this.routeDotMax; i += 1) {
         const dotDistance = startDistance + i * 4.5;
+        if (i % this.routeDotStride !== 0) {
+          if (this.routeDots.instanceMatrix.array[i * 16] !== 0) {
+            matrix.makeScale(0, 0, 0);
+            this.routeDots.setMatrixAt(i, matrix);
+            dotDirty = true;
+          }
+          continue;
+        }
+        dotDirty = true;
         if (dotDistance > this.routeTotalLength) {
           matrix.makeScale(0, 0, 0);
         } else {
           const sample = this.sampleRouteAt(dotDistance);
-          matrix.makeTranslation(sample.point.x, sample.point.y + 0.05, sample.point.z);
+          matrix.makeRotationFromEuler(
+            new THREE.Euler(
+              -Math.asin(sample.direction.y),
+              Math.atan2(sample.direction.x, sample.direction.z),
+              0,
+              "YXZ",
+            ),
+          );
+          if (sample.indoor) matrix.scale(new THREE.Vector3(0.48, 0.48, 0.48));
+          matrix.setPosition(sample.point.x, sample.point.y + 0.08, sample.point.z);
         }
         this.routeDots.setMatrixAt(i, matrix);
       }
-      this.routeDots.instanceMatrix.needsUpdate = true;
+      if (dotDirty) this.routeDots.instanceMatrix.needsUpdate = true;
     }
   }
 
@@ -1770,9 +1543,15 @@ export class CampusRealScene3D {
     }
     const width = this.host.clientWidth;
     const height = this.host.clientHeight;
+    const occupied: { x: number; y: number; half: number }[] = [];
     for (const label of this.labels) {
       const projected = label.world.clone().project(this.camera);
-      if (projected.z < -1 || projected.z > 1) {
+      if (
+        projected.z < -1 ||
+        projected.z > 1 ||
+        (label.el.classList.contains("campus-place") &&
+          (this.camera.position.y < 650 || this.activeDistrict !== "all"))
+      ) {
         label.el.style.display = "none";
         continue;
       }
@@ -1782,6 +1561,21 @@ export class CampusRealScene3D {
         label.el.style.display = "none";
         continue;
       }
+      const landmark = label.el.classList.contains("campus-landmark");
+      const half = (label.el.textContent?.length ?? 0) * 6 + 16;
+      if (
+        landmark &&
+        (this.camera.position.y < 90 ||
+          y < 92 ||
+          y > height - 78 ||
+          x < half ||
+          x > width - half ||
+          occupied.some((p) => Math.abs(p.y - y) < 42 && Math.abs(p.x - x) < p.half + half))
+      ) {
+        label.el.style.display = "none";
+        continue;
+      }
+      occupied.push({ x, y, half });
       label.el.style.display = "";
       label.el.style.left = `${x}px`;
       label.el.style.top = `${y}px`;
@@ -1811,10 +1605,8 @@ export class CampusRealScene3D {
             if (info.district !== district) {
               continue;
             }
-            const lon =
-              this.graph.origin.lon + (info.centerX + this.centerX) / (DEG_TO_M_LON * this.cosLat);
-            const lat =
-              this.graph.origin.lat + (this.centerY - info.centerZ) / DEG_TO_M_LAT;
+            const lon = this.graph.origin.lon + (info.centerX + this.centerX) / (DEG_TO_M_LON * this.cosLat);
+            const lat = this.graph.origin.lat + (this.centerY - info.centerZ) / DEG_TO_M_LAT;
             if (lon >= bbox.minLon && lon <= bbox.maxLon && lat >= bbox.minLat && lat <= bbox.maxLat) {
               count += 1;
             }
@@ -1834,14 +1626,11 @@ export class CampusRealScene3D {
       minZ = Math.min(corners[0].z, corners[1].z);
       maxZ = Math.max(corners[0].z, corners[1].z);
     } else {
-      for (const info of this.buildingInfos.values()) {
-        for (const point of info.ringXZ) {
-          minX = Math.min(minX, point.x);
-          maxX = Math.max(maxX, point.x);
-          minZ = Math.min(minZ, point.z);
-          maxZ = Math.max(maxZ, point.z);
-        }
-      }
+      // 主校区取景范围，不作为产权边界或分析筛选条件。
+      const sw = this.projectLonLat(116.7986, 36.5521);
+      const ne = this.projectLonLat(116.8109, 36.5658);
+      ({ x: minX, z: maxZ } = this.toScene(sw.x, sw.y));
+      ({ x: maxX, z: minZ } = this.toScene(ne.x, ne.y));
     }
     if (!Number.isFinite(minX)) {
       return { distance: 1600, cx: 0, cz: 0 };
@@ -1851,7 +1640,7 @@ export class CampusRealScene3D {
     const fitWidth = spanX / (2 * Math.tan(hFov / 2));
     const fitHeight = spanZ / (2 * Math.tan(vFov / 2));
     return {
-      distance: Math.max(fitWidth, fitHeight) * (district === "all" ? 1.12 : 1.02),
+      distance: Math.max(fitWidth, fitHeight) * (district === "all" ? 1.23 : 1.02),
       cx: (minX + maxX) / 2,
       cz: (minZ + maxZ) / 2,
     };
@@ -1867,11 +1656,12 @@ export class CampusRealScene3D {
     if (mode === "top") {
       this.camera.position.set(cx, distance, cz + distance * 0.08);
     } else {
-      const obliqueDistance = distance * (this.activeDistrict === "all" ? 0.82 : 0.68);
+      const obliqueDistance = distance * (this.activeDistrict === "all" ? 0.74 : 0.68) * Math.SQRT1_2;
+      const angle = this.activeDistrict === "all" ? -0.48 : 0;
       this.camera.position.set(
-        cx,
-        obliqueDistance * Math.SQRT1_2,
-        cz + obliqueDistance * Math.SQRT1_2,
+        cx + Math.sin(angle) * obliqueDistance,
+        obliqueDistance,
+        cz + Math.cos(angle) * obliqueDistance,
       );
     }
     this.controls.target.set(cx, 0, cz);
@@ -1881,6 +1671,7 @@ export class CampusRealScene3D {
   private resize(): void {
     const width = Math.max(1, this.host.clientWidth);
     const height = Math.max(1, this.host.clientHeight);
+    this.sceneDirty = true;
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
@@ -1910,14 +1701,89 @@ export class CampusRealScene3D {
       this.updateLabels();
     }
 
-    this.renderer.render(this.scene, this.camera);
+    if (this.dive) {
+      const t = THREE.MathUtils.clamp((now - this.dive.start) / 700, 0, 1);
+      this.camera.position.lerpVectors(this.dive.from, this.dive.to, t * t * (3 - 2 * t));
+      this.controls.update();
+      if (t === 1) this.dive = undefined;
+    }
+    if (this.viewMode !== "ground") {
+      this.camera.near = Math.max(0.2, this.camera.position.y * 0.25);
+      this.camera.updateProjectionMatrix();
+    }
+    if (this.viewMode === "ground") {
+      this.factory.updateCloseView(this.camera, !this.routePaused);
+      this.environment.setStreetView(this.camera, !this.routePaused);
+    }
+    this.markers.visible = this.camera.position.y > 35 && this.viewMode !== "ground";
+    this.labelLayer.style.display = this.markers.visible ? "" : "none";
+    const mix = this.environment.update(now);
+    this.applyMix(mix);
+    // 静止镜头预烘焙另一态；镜头、尺寸、数据或楼层变化时两张底图同时失效。
+    if (this.sceneDirty || !this.cachedCamera.equals(this.camera.matrixWorld)) this.alternateReady = false;
+    const settled = mix === 0 || mix === 1;
+    const cache =
+      (this.viewMode !== "ground" || this.routePaused) && !this.dive && (settled || this.alternateReady);
+    const refresh =
+      !cache ||
+      this.sceneDirty ||
+      !this.cachedCamera.equals(this.camera.matrixWorld) ||
+      (!this.alternateReady && mix !== this.cachedMode);
+    if (refresh) {
+      this.renderer.render(this.scene, this.camera);
+      if (cache) {
+        if (
+          this.overview.image.width !== this.canvas.width ||
+          this.overview.image.height !== this.canvas.height
+        ) {
+          this.overview.dispose();
+          this.overview = new THREE.FramebufferTexture(this.canvas.width, this.canvas.height);
+          this.alternate.dispose();
+          this.alternate = new THREE.FramebufferTexture(this.canvas.width, this.canvas.height);
+          this.screen.material.uniforms.frame.value = this.overview;
+        }
+        this.cachedMode = mix;
+        this.warmAfter = now + 450;
+        this.renderer.copyFramebufferToTexture(this.overview);
+        this.cachedCamera.copy(this.camera.matrixWorld);
+      }
+      this.host.dataset.drawCalls = String(this.renderer.info.render.calls + Number(cache));
+      this.host.dataset.triangles = String(this.renderer.info.render.triangles);
+      this.sceneDirty = !cache;
+    }
+    if (cache) {
+      if (!refresh && !this.alternateReady && settled && now > this.warmAfter) {
+        this.environment.setVisualMode(mix ? "realistic" : "tactical", true);
+        this.applyMix(1 - mix);
+        this.renderer.render(this.scene, this.camera);
+        this.renderer.copyFramebufferToTexture(this.alternate);
+        this.host.dataset.alternateCalls = String(this.renderer.info.render.calls + 1);
+        this.environment.setVisualMode(mix ? "tactical" : "realistic", true);
+        this.applyMix(mix);
+        this.alternateReady = true;
+      }
+      const u = this.screen.material.uniforms;
+      u.other.value = this.alternateReady ? this.alternate : this.overview;
+      u.blend.value = this.alternateReady ? Math.abs(mix - this.cachedMode) : 0;
+      u.pulse.value = THREE.MathUtils.clamp((now - this.scanStart) / 700, 0, 1);
+      u.inverseVP.value.multiplyMatrices(this.camera.matrixWorld, this.camera.projectionMatrixInverse);
+      u.origin.value.copy(this.camera.position);
+      u.angle.value.set(Math.cos(now * 0.00085), Math.sin(now * 0.00085));
+      u.radar.value = mix;
+      this.screen.frustumCulled = false;
+      this.renderer.render(this.screen, this.camera);
+    }
+    if (!this.host.dataset.firstFrameMs) {
+      this.host.dataset.firstFrameMs = performance.now().toFixed(1);
+      requestAnimationFrame(() => {
+        this.host.dataset.nextFrameMs = performance.now().toFixed(1);
+      });
+    }
     if (!this.shadowFrozen) {
       this.shadowFrozen = true;
       this.renderer.shadowMap.autoUpdate = false;
     }
-    const renderInfo = this.renderer.info.render;
-    this.host.dataset.drawCalls = String(renderInfo.calls);
-    this.host.dataset.triangles = String(renderInfo.triangles);
+    this.host.dataset.cached = String(!refresh);
     this.host.dataset.resolutionScale = this.resolutionScale.toFixed(2);
     this.updateProbeDataset();
 
@@ -1929,17 +1795,15 @@ export class CampusRealScene3D {
       this.onFps?.(this.currentFps);
       this.fpsFrames = 0;
       this.fpsStart = now;
-      if (now - this.qualityStart > 600) {
+      if (this.viewMode === "ground" && !this.routePaused && now - this.qualityStart > 1200) {
         let nextScale = this.resolutionScale;
-        if (this.currentFps < 45) {
-          nextScale = Math.max(0.32, this.resolutionScale - 0.08);
-        } else if (this.currentFps > 58) {
-          nextScale = Math.min(0.9, this.resolutionScale + 0.05);
-        }
+        if (this.currentFps < 30) nextScale = Math.max(0.26, this.resolutionScale - 0.02);
+        else if (this.currentFps > 34) nextScale = Math.min(0.38, this.resolutionScale + 0.02);
         if (Math.abs(nextScale - this.resolutionScale) > 0.01) {
           this.resolutionScale = nextScale;
           this.applyResolution();
         }
+        this.qualityStart = now;
       }
     }
   }
@@ -1978,7 +1842,19 @@ export class CampusRealScene3D {
   }
 
   setPeriod(periodId: PeriodId): void {
+    this.sceneDirty = true;
     this.activePeriod = periodId;
+    let count = 0;
+    const matrix = new THREE.Matrix4();
+    for (const card of this.model.cardsByPeriod[periodId].values()) {
+      const info = this.buildingInfos.get(card.buildingId);
+      if (info && card.responseSec > 240)
+        this.danger.setMatrixAt(count++, matrix.makeTranslation(info.centerX, info.roofY + 30, info.centerZ));
+    }
+    this.host.dataset.dangerCount = String(count);
+    this.danger.count = count;
+    this.danger.instanceMatrix.needsUpdate = true;
+    this.danger.computeBoundingSphere();
     for (const [id, mesh] of this.heatMeshes) {
       mesh.visible = this.viewMode !== "ground" && this.heatVisible && id === periodId;
     }
@@ -1986,6 +1862,7 @@ export class CampusRealScene3D {
   }
 
   setHeatVisible(visible: boolean): void {
+    this.sceneDirty = true;
     this.heatVisible = visible;
     this.host.dataset.heatVisible = String(visible);
     for (const [id, mesh] of this.heatMeshes) {
@@ -1994,7 +1871,22 @@ export class CampusRealScene3D {
   }
 
   setViewMode(mode: Campus3DViewMode): void {
+    this.dive = undefined;
+    if (this.exploded) this.toggleExplode();
+    this.plan = false;
+    this.controls.enableRotate = true;
+    this.controls.minDistance = 25;
     this.viewMode = mode;
+    if (mode !== "ground") {
+      this.factory.updateCloseView(null);
+      this.environment.setStreetView(null);
+      this.environment.setRunnerShadow(null);
+    }
+    this.sceneDirty = true;
+    this.fpsFrames = 0;
+    this.qualityStart = this.fpsStart = performance.now();
+    this.resolutionScale = mode === "ground" ? 0.36 : 0.85;
+    this.applyResolution();
     this.host.dataset.viewMode = mode;
     this.updateInteriorVisibility();
     if (mode === "ground" && this.routeScenario && this.routePoints.length >= 2) {
@@ -2023,6 +1915,10 @@ export class CampusRealScene3D {
   setRouteProgress(progress: number, pause = false): void {
     this.routeProgress = Math.max(0, Math.min(1, progress));
     if (pause) {
+      if (!this.routePaused && this.viewMode === "ground") {
+        this.resolutionScale = 0.9;
+        this.applyResolution();
+      }
       this.routePaused = true;
     }
     if (this.viewMode === "ground") {
@@ -2032,6 +1928,7 @@ export class CampusRealScene3D {
   }
 
   setSelectedBuilding(buildingId: string | null): void {
+    this.sceneDirty = true;
     this.selectedBuildingId = buildingId;
     this.buildHighlight(buildingId);
     this.host.dataset.selectedBuilding = buildingId ?? "";
@@ -2106,6 +2003,11 @@ export class CampusRealScene3D {
         materials.forEach((material) => material.dispose());
       }
     });
+    this.overview.dispose();
+    this.alternate.dispose();
+    this.screen.geometry.dispose();
+    this.screen.material.dispose();
+    delete document.documentElement.dataset.visualMode;
     this.renderer.dispose();
     this.canvas.remove();
     this.labelLayer.remove();
