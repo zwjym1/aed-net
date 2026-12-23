@@ -66,6 +66,9 @@ const BACKEND_LABEL: Record<CampusRenderBackendId, string> = {
   osmbuildings: "OSM Buildings · 体块",
 };
 const DEFAULT_HINT = "点击任意建筑查看高亮与应急卡 · 拖拽旋转 · 滚轮缩放";
+declare const __CAMPUS_TILES_AVAILABLE__: boolean;
+const CAMPUS_TILES_AVAILABLE =
+  typeof __CAMPUS_TILES_AVAILABLE__ !== "undefined" && __CAMPUS_TILES_AVAILABLE__ === true;
 
 function escapeHtml(value: string): string {
   return value
@@ -197,12 +200,16 @@ function renderShell(parsed: CampusGeoJson, builtGraph: CampusGraph, realModel: 
           <a href="#engineer">工程师视图</a>
         </nav>
         <p class="crv-hint" id="campus-3d-hint">${DEFAULT_HINT}</p>
-        <div class="crv-backend-switch" role="group" aria-label="渲染后端切换（A/B 对比）">
+        ${
+          CAMPUS_TILES_AVAILABLE
+            ? `<div class="crv-backend-switch" role="group" aria-label="渲染后端切换（A/B 对比）">
           <span class="crv-backend-label">渲染后端</span>
           <button type="button" data-campus-backend="three" aria-pressed="true">自建 Three.js</button>
           <button type="button" data-campus-backend="maplibre" aria-pressed="false" title="MapLibre GL fill-extrusion + 离线卫星瓦片">MapLibre 卫星体块</button>
           <button type="button" data-campus-backend="osmbuildings" aria-pressed="false" title="OSMBuildings 4.x WebGL 体块">OSM Buildings 体块</button>
-        </div>
+        </div>`
+            : ""
+        }
         <div class="crv-district-switch" role="group" aria-label="分级精度片区切换">
           <button type="button" data-campus-district="all" aria-pressed="true">全校园</button>
           ${CAMPUS_DISTRICTS.map(
@@ -553,6 +560,9 @@ async function setBackend(id: CampusRenderBackendId): Promise<void> {
   if (!hostEl || !graph || !model || !parsedGeo) {
     return;
   }
+  if (!CAMPUS_TILES_AVAILABLE && id !== "three") {
+    return;
+  }
   if (id === activeBackend && (id === "three" || mapBackend)) {
     return;
   }
@@ -900,7 +910,9 @@ function init(host: HTMLElement): void {
 
   const requested = new URLSearchParams(window.location.search).get("backend");
   const initialBackend: CampusRenderBackendId =
-    requested === "maplibre" || requested === "osmbuildings" ? requested : "three";
+    CAMPUS_TILES_AVAILABLE && (requested === "maplibre" || requested === "osmbuildings")
+      ? requested
+      : "three";
   if (initialBackend === "three") {
     host.dataset.ready = "true";
     syncCanvasDataset();
