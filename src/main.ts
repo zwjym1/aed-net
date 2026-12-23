@@ -260,7 +260,4 @@ function start(scene:CampusScene3D){
   function leave(e:PageTransitionEvent){if(!e.persisted)dispose()}
   window.addEventListener('pagehide',leave);
   theme(false);load();
-  if(location.protocol!=='file:')void fetch('/campus.geojson',{headers:{Accept:'application/geo+json,text/html'}})
-    .then(r=>{if(!importToken&&r.ok&&!r.headers.get('content-type')?.includes('text/html'))return importCampus(r)})
-    .catch(()=>{});
 }
