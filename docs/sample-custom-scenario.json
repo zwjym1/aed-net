@@ -1,0 +1,33 @@
+{
+  "presetId": "sample_campus",
+  "name": "示例·两层教学楼",
+  "nodes": [
+    { "nodeId": "S_F1_W", "x": 0, "y": 0, "z": 1, "weight": 10, "zone": "building_sample", "canPlace": true },
+    { "nodeId": "S_F1_M", "x": 60, "y": 0, "z": 1, "weight": 8, "zone": "building_sample", "canPlace": true },
+    { "nodeId": "S_F1_E", "x": 120, "y": 0, "z": 1, "weight": 6, "zone": "building_sample", "canPlace": false },
+    { "nodeId": "S_F2_W", "x": 0, "y": 0, "z": 2, "weight": 10, "zone": "building_sample", "canPlace": true },
+    { "nodeId": "S_F2_M", "x": 60, "y": 0, "z": 2, "weight": 8, "zone": "building_sample", "canPlace": true },
+    { "nodeId": "S_F2_E", "x": 120, "y": 0, "z": 2, "weight": 6, "zone": "building_sample", "canPlace": false },
+    { "nodeId": "S_PG_A", "x": 60, "y": 80, "z": 1, "weight": 12, "zone": "playground", "canPlace": true },
+    { "nodeId": "S_PG_B", "x": 120, "y": 80, "z": 1, "weight": 10, "zone": "playground", "canPlace": false }
+  ],
+  "edges": [
+    { "src": "S_F1_W", "dst": "S_F1_M", "costSec": 40, "kind": "corridor" },
+    { "src": "S_F1_M", "dst": "S_F1_W", "costSec": 40, "kind": "corridor" },
+    { "src": "S_F1_M", "dst": "S_F1_E", "costSec": 40, "kind": "corridor" },
+    { "src": "S_F1_E", "dst": "S_F1_M", "costSec": 40, "kind": "corridor" },
+    { "src": "S_F1_M", "dst": "S_PG_A", "costSec": 50, "kind": "corridor" },
+    { "src": "S_PG_A", "dst": "S_F1_M", "costSec": 50, "kind": "corridor" },
+    { "src": "S_PG_A", "dst": "S_PG_B", "costSec": 40, "kind": "corridor" },
+    { "src": "S_PG_B", "dst": "S_PG_A", "costSec": 40, "kind": "corridor" },
+    { "src": "S_F1_W", "dst": "S_F2_W", "costSec": 18, "kind": "stair_up" },
+    { "src": "S_F2_W", "dst": "S_F1_W", "costSec": 12, "kind": "stair_down" },
+    { "src": "S_F2_W", "dst": "S_F2_M", "costSec": 40, "kind": "corridor" },
+    { "src": "S_F2_M", "dst": "S_F2_W", "costSec": 40, "kind": "corridor" },
+    { "src": "S_F2_M", "dst": "S_F2_E", "costSec": 40, "kind": "corridor" },
+    { "src": "S_F2_E", "dst": "S_F2_M", "costSec": 40, "kind": "corridor" }
+  ],
+  "candidateNodeIds": ["S_F1_W", "S_F1_M", "S_F2_W", "S_F2_M", "S_PG_A"],
+  "budgetK": 2,
+  "baselineAeds": ["S_F1_W"]
+}

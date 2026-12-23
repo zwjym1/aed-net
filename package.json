@@ -1,0 +1,33 @@
+{
+  "name": "aed-net",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "build:single": "vite build && node scripts/build_single.mjs",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "e2e": "playwright test",
+    "shots": "tsx scripts/capture_shots.ts",
+    "validate:campus": "tsx scripts/validate_campus_geojson.ts",
+    "shots:campus": "tsx scripts/capture_campus_risk.ts",
+    "shots:campus3d": "tsx scripts/capture_campus_real.ts"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^26.6.12",
+    "@types/three": "^0.180.0",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "@community-garden/osmbuildings": "4.1.1",
+    "maplibre-gl": "6.23.1",
+    "three": "^0.180.0"
+  }
+}
