@@ -13,6 +13,7 @@
     "e2e": "playwright test",
     "shots": "tsx scripts/capture_shots.ts",
     "validate:campus": "tsx scripts/validate_campus_geojson.ts",
+    "bake:dem": "node --import tsx scripts/bake-campus-dem.mjs --graph data/campus_qilu_changqing.geojson --out src/data/campusElevation.json",
     "shots:campus": "tsx scripts/capture_campus_risk.ts",
     "shots:campus3d": "tsx scripts/capture_campus_real.ts"
   },

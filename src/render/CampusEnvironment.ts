@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { createMulberry32 } from "../core/mulberry32";
+import { campusBoundary, campusBounds } from "../data/changqingCampus";
 import type { CampusGeoJson } from "../kernel/campusGraph";
 
 import { entrance } from "./CampusFixtures";
@@ -19,12 +20,11 @@ type Surface =
   | "curb"
   | "road";
 const textures = new Map<Surface, THREE.CanvasTexture>();
-let glow: THREE.CanvasTexture | null = null;
 const colors: Record<Surface, string> = {
-  ground: "#8DBD87",
-  grass: "#829667",
+  ground: "#A4B18A",
+  grass: "#939F77",
   plaza: "#C4B9A6",
-  water: "#558E99",
+  water: "#065C68",
   track: "#4D7A50",
   pitch: "#4D7A50",
   basketball: "#c57955",
@@ -142,6 +142,27 @@ function polygon(rings: Point[][], height: number, sports: boolean) {
       uv.setXY(i, size.x >= size.y ? u : v, size.x >= size.y ? v : u);
     }
   }
+  // 沿最长边二分，插值保留跑道 UV 和水体孔洞。
+  const pos = g.attributes.position, tex = g.attributes.uv;
+  const vertices = Array.from({ length: pos.count }, (_, i) => [pos.getX(i), pos.getZ(i), tex.getX(i), tex.getY(i)]);
+  const indices: number[] = [];
+  const split = (a: number, b: number, c: number) => {
+    const dist = (i: number, j: number) => (vertices[i][0]-vertices[j][0])**2 + (vertices[i][1]-vertices[j][1])**2;
+    const ab = dist(a,b), bc = dist(b,c), ca = dist(c,a);
+    if (Math.max(ab,bc,ca) <= 36) { indices.push(a,b,c); return; }
+    if (bc > ab && bc >= ca) [a,b,c] = [b,c,a];
+    else if (ca > ab) [a,b,c] = [c,a,b];
+    const mid = vertices.push(vertices[a].map((v, i) => (v + vertices[b][i]) / 2)) - 1;
+    split(a, mid, c);
+    split(mid, b, c);
+  };
+  const input = g.index!.array;
+  for (let i = 0; i < input.length; i += 3) split(input[i], input[i+1], input[i+2]);
+  g.setAttribute('position', new THREE.Float32BufferAttribute(vertices.flatMap(([x,z]) => [x,height,z]),3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(vertices.flatMap(([, ,u,v]) => [u,v]),2));
+  g.deleteAttribute('normal');
+  g.setIndex(indices);
+  g.computeVertexNormals();
   return g;
 }
 
@@ -157,9 +178,17 @@ function inside([x, z]: Point, ring: Point[]) {
 
 const overlay = `
   uniform float tactical, seconds, extent, scan, layerIndex;
-  uniform vec4 viewBox, runnerShadow;
-  uniform vec3 night, cyan;
+  uniform vec4 runnerShadow;
+  uniform vec3 night, cyan, horizon, zenith;
   varying vec2 campusXZ;
+  varying float campusHeight;
+  float contour(float interval) {
+    float h = campusHeight / interval;
+    float w = fwidth(h);
+    float distanceToLine = abs(fract(h + .5) - .5) / max(w, .000001);
+    return (1. - smoothstep(.18, 1.05, distanceToLine))
+      * smoothstep(.000001, .00001, w) * (1. - smoothstep(.23, .55, w));
+  }
   float gridLine(float spacing) {
     vec2 p = campusXZ / spacing;
     vec2 w = max(fwidth(p), vec2(0.00001));
@@ -169,23 +198,25 @@ const overlay = `
   }
 `;
 const shading = `
-  vec2 uvCampus = (campusXZ-viewBox.xy)/(viewBox.zw-viewBox.xy);
   float aerial = smoothstep(60.,550.,cameraPosition.y);
-  float edge = min(min(uvCampus.x-0.23*max(0.,.74-uvCampus.y),1.-uvCampus.x), min(uvCampus.y,1.-uvCampus.y));
-  vec2 sports = abs(uvCampus-vec2(.145,.123))-vec2(.104,.094);
-  edge = max(edge,-max(sports.x,sports.y));
-  float outside = 1.-smoothstep(-.055,.008,edge);
-  float lawn = sin(campusXZ.x*.031+sin(campusXZ.y*.02))*cos(campusXZ.y*.026);
   if(layerIndex < 1.5) {
-    outgoingLight *= vec3(.74,1.15,.96)*(1.+.1*lawn);
-    outgoingLight += vec3(.026,.086,.042);
-    vec3 context = vec3(.39,.48,.435) + .016*lawn + .033*gridLine(80.);
-    outgoingLight = mix(outgoingLight,context,outside*aerial*.62);
+    vec3 surfaceN = inverseTransformDirection(normal, viewMatrix);
+    float slope = smoothstep(.015,.32,length(surfaceN.xz));
+    float relief = clamp(dot(surfaceN.xz,vec2(-.8,.6))*1.65,-.24,.22);
+    float elevation = smoothstep(0.,60.,campusHeight);
+    vec2 patchXZ = campusXZ * .024;
+    float lawn = sin(patchXZ.x+sin(patchXZ.y*.73))*cos(patchXZ.y+sin(patchXZ.x*.8))
+      + .42*sin(dot(patchXZ,vec2(1.7,-2.3)) + cos(patchXZ.x));
+    vec3 grassTint = mix(vec3(.91,.99,1.04),vec3(1.12,1.02,.92),elevation);
+    outgoingLight *= grassTint * (1. + relief - .1*slope + .085*lawn);
+    outgoingLight += vec3(.018,.022,.014);
   } else if(abs(layerIndex-3.)<.1) {
-    outgoingLight = outgoingLight*.55+vec3(.025,.21,.26);
+    vec3 eye = normalize(cameraPosition - vec3(campusXZ.x, campusHeight, campusXZ.y));
+    float fresnel = pow(1. - clamp(eye.y, 0., 1.), 4.);
+    vec3 skyColor = mix(horizon, zenith, clamp(eye.y, 0., 1.));
+    outgoingLight = mix(outgoingLight + vec3(.0,.035,.047), skyColor, .055 + .38*fresnel);
   } else if(layerIndex>8.5) {
     outgoingLight += vec3(.05,.065,.08)+aerial*vec3(.075,.08,.085);
-    outgoingLight = mix(outgoingLight,vec3(.32,.38,.39),outside*aerial*.66);
   }
   if (tactical > 0. || (scan > 0. && scan < 1.)) {
     float d = length(campusXZ);
@@ -195,9 +226,13 @@ const shading = `
     target += cyan * fade * grid * 0.23;
     if(layerIndex>8.5) target += vec3(.022,.081,.105);
     if(abs(layerIndex-3.)<.1) target += vec3(.0,.09,.16);
-    if(layerIndex<1.5) target *= 1.-.44*outside*aerial;
     float ring = exp(-abs(d - scan * extent * 1.18) / max(1.5, extent * 0.013));
     outgoingLight = mix(outgoingLight, target, tactical) + cyan * ring * sin(scan * 3.14159265) * 1.6;
+  }
+  if (layerIndex < 1.5) {
+    float lines = max(.56 * contour(2.), contour(10.));
+    vec3 ink = mix(vec3(.055,.078,.048), cyan, tactical);
+    outgoingLight = mix(outgoingLight, ink, lines * (.08 + .42*aerial + .12*tactical));
   }
   if (runnerShadow.w > 0.) {
     vec2 offset = campusXZ - runnerShadow.xy;
@@ -210,6 +245,7 @@ const shading = `
   #include <opaque_fragment>
 `;
 
+let glow: THREE.CanvasTexture | undefined;
 function glowTexture() {
   if (glow) return glow;
   const canvas = document.createElement("canvas");
@@ -227,6 +263,8 @@ function glowTexture() {
 }
 
 export class CampusEnvironment {
+  readonly barriers: { a: Point; b: Point; reason: string }[] = [];
+  readonly flowRoads: Point[][] = [];
   private readonly uniforms = {
     runnerShadow: { value: new THREE.Vector4(0, 0, 0, 0) },
     tactical: { value: 0 },
@@ -242,7 +280,7 @@ export class CampusEnvironment {
   private readonly foliage: THREE.InstancedMesh[] = [];
   private readonly originalMatrices = new Map<THREE.InstancedMesh, Float32Array>();
   private readonly originalColors = new Map<THREE.InstancedMesh, Float32Array>();
-  private readonly roads: { a: Point; b: Point; width: number; length: number }[] = [];
+  private readonly roads: { a: Point; b: Point; width: number; length: number; station: number }[] = [];
   private readonly roadCells = new Map<string, number[]>();
   private roadCell(x: number, z: number) {
     return `${Math.floor(x / 32)},${Math.floor(z / 32)}`;
@@ -265,6 +303,7 @@ export class CampusEnvironment {
       const offset = (ux < 0 ? 1 : -1) * (width / 2 + 0.85);
       base.set(px - uz * offset, 0.04, pz + ux * offset);
     }
+    base.y = this.terrainHeight(base.x, base.z) + 0.04;
     return base;
   }
 
@@ -310,6 +349,8 @@ export class CampusEnvironment {
   }
 
   private readonly surfaces: { mesh: THREE.Mesh; full: THREE.Material; moving: THREE.Material }[] = [];
+  readonly boundaryProfile: THREE.Vector3[] = [];
+  private readonly terrainHeight: (x: number, z: number) => number;
 
   private streetMoving = false;
   private foliageDirty = false;
@@ -347,7 +388,7 @@ export class CampusEnvironment {
     const sphere = new THREE.Sphere(new THREE.Vector3(), 6);
     for (const mesh of this.foliage) {
       const dest = mesh.instanceMatrix.array;
-      const movingStride = moving ? 2 : 1;
+      const movingStride = moving && !mesh.userData.keepParts ? 2 : 1;
       if (!this.originalMatrices.has(mesh)) this.originalMatrices.set(mesh, Float32Array.from(dest));
       const src = this.originalMatrices.get(mesh)!;
       const colors = mesh.instanceColor;
@@ -389,8 +430,10 @@ export class CampusEnvironment {
     project: Project,
     footprints: Point[][],
     radius: number,
+    terrainHeight: (x: number, z: number) => number = () => 0,
   ) {
     radius = Math.max(1, radius);
+    this.terrainHeight = terrainHeight;
     this.uniforms.extent.value = radius;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
@@ -454,8 +497,60 @@ export class CampusEnvironment {
     radius: number,
     anisotropy: number,
   ) {
+    const terrainSize = radius * 2.03;
+    const terrainSegments = 320;
+    const terrainGround = new THREE.PlaneGeometry(
+      terrainSize,
+      terrainSize,
+      terrainSegments,
+      terrainSegments,
+    ).rotateX(-Math.PI / 2);
+    {
+      const positions = terrainGround.attributes.position;
+      // 将规则 DEM 网格的四边贴合校界，留出道路、行道树和校门的边距。
+      const rim = campusBoundary.map(([lon, lat]) => {
+        const [x, z] = project(lon, lat);
+        return new THREE.Vector3(x, 0, z).multiplyScalar(1.027);
+      });
+      const side = (points: THREE.Vector3[]) => {
+        const curve = new THREE.CurvePath<THREE.Vector3>();
+        for (let i = 1; i < points.length; i++) curve.add(new THREE.LineCurve3(points[i - 1], points[i]));
+        return curve.getSpacedPoints(terrainSegments);
+      };
+      const north = side(rim.slice(8, 11).reverse());
+      const south = side(rim.slice(0, 3));
+      const west = side([...rim.slice(10), rim[0]]);
+      const east = side(rim.slice(2, 9).reverse());
+      let bottom = Infinity;
+      const p = new THREE.Vector3(), offset = new THREE.Vector3();
+      for (let i = 0; i < positions.count; i++) {
+        const col = i % (terrainSegments + 1), row = Math.floor(i / (terrainSegments + 1));
+        const u = col / terrainSegments, v = row / terrainSegments;
+        p.lerpVectors(west[row], east[row], u);
+        p.addScaledVector(offset.lerpVectors(rim[10], rim[8], u).sub(north[col]), v - 1);
+        p.addScaledVector(offset.lerpVectors(rim[0], rim[2], u).sub(south[col]), -v);
+        positions.setXYZ(i, p.x, 0, p.z);
+        const y = this.terrainHeight(positions.getX(i), positions.getZ(i));
+        positions.setY(i, y);
+        bottom = Math.min(bottom, y - 34);
+      }
+      terrainGround.computeVertexNormals();
+      const sides: number[] = [];
+      const n = terrainSegments, stride = n + 1;
+      for (let i = 0; i < n; i++) {
+        for (const [a, b] of [[i,i+1], [n*stride+i,n*stride+i+1], [i*stride,(i+1)*stride], [i*stride+n,(i+1)*stride+n]]) {
+          // 取景与 campusBoundary 生成的实际网格共用上下沿，包括底座外扩。
+          for (const y of [positions.getY(a), bottom])
+            this.boundaryProfile.push(new THREE.Vector3(positions.getX(a), y, positions.getZ(a)));
+          for (const [j, y] of [[a,positions.getY(a)], [b,positions.getY(b)], [b,bottom], [a,positions.getY(a)], [b,bottom], [a,bottom]])
+            sides.push(positions.getX(j), y, positions.getZ(j));
+        }
+      }
+      const cut = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(sides, 3));
+      scene.add(new THREE.Mesh(cut, new THREE.MeshBasicMaterial({ color: 0x283c54, side: THREE.DoubleSide })));
+    }
     const batches: Record<Surface, THREE.BufferGeometry[]> = {
-      ground: [new THREE.PlaneGeometry(radius * 16, radius * 16).rotateX(-Math.PI / 2)],
+      ground: [terrainGround],
       grass: [],
       plaza: [],
       water: [],
@@ -484,7 +579,9 @@ export class CampusEnvironment {
           [b, 1],
           [a, 1],
         ] as const) {
-          edges.push(p.x + t * delta.x, 0.079, p.y + t * delta.y);
+          const cx = p.x + t * delta.x;
+          const cz = p.y + t * delta.y;
+          edges.push(cx, this.terrainHeight(cx, cz) + 0.079, cz);
           shades.push(0.045, 0.085, 0.075, t ? 0 : 0.47);
         }
       }
@@ -502,13 +599,23 @@ export class CampusEnvironment {
     this.streetBatch(contacts, 6);
     scene.add(new THREE.Mesh(contacts, shade));
     const walls: THREE.BufferGeometry[] = [];
+    const border: number[] = [], borderColors: number[] = [];
+    const outline = (a: Point, b: Point, height: number, wall: boolean) => {
+      this.barriers.push({ a, b, reason: wall ? '围墙阻挡' : '水域不可穿越' });
+      const color = new THREE.Color(wall ? 0xf97316 : 0x075b69);
+      const steps = Math.ceil(Math.hypot(a[0]-b[0], a[1]-b[1]) / 3);
+      for (let i = 0; i < steps; i++) for (const t of [i/steps, (i+1)/steps]) {
+        const x = a[0] + (b[0]-a[0])*t, z = a[1] + (b[1]-a[1])*t;
+        border.push(x, this.terrainHeight(x, z) + height, z);
+        borderColors.push(color.r, color.g, color.b);
+      }
+    };
     const greens: Point[][][] = [];
     const bounds = (ring: Point[]) =>
       new THREE.Box2().setFromPoints(ring.map((p) => new THREE.Vector2(...p)));
     const blocked = footprints.map(bounds);
-    const waters: { box: THREE.Box2; ring: Point[] }[] = [];
+    const exclusions: { box: THREE.Box2; ring: Point[] }[] = [];
     const trees: Point[] = [],
-      lamps: Point[] = [],
       bankRocks: [number, number, number][] = [],
       bankReeds: [number, number, number][] = [];
     const roads = this.roads;
@@ -557,9 +664,9 @@ export class CampusEnvironment {
           batches[kind].push(
             polygon(rings, water ? 0.03 : sport ? 0.04 : kind === "road" ? 0.06 : 0.02, sport),
           );
+          if (water || tags.highway) exclusions.push({ box: bounds(line), ring: line });
           if (water) {
-            // 弯曲水道不能按整个外接矩形排除行道树。
-            waters.push({ box: bounds(line), ring: line });
+            for (const ring of rings) for (let i = 1; i < ring.length; i++) outline(ring[i-1], ring[i], 0.22, false);
             for (let i = 1; i < line.length; i++) {
               const [x, z] = line[i - 1],
                 dx = line[i][0] - x,
@@ -584,11 +691,13 @@ export class CampusEnvironment {
           else if (grass) greens.push(rings);
         }
         if (!tags.barrier && (!tags.highway || areas)) continue;
+        if (!tags.barrier) this.flowRoads.push(line);
         const walk = ["footway", "path", "cycleway", "steps", "pedestrian"].includes(String(tags.highway));
         const width = Math.max(
           1,
           parseFloat(String(tags.width)) || (walk ? 2.8 : tags.highway === "service" ? 4.5 : 7),
         );
+        let station = 0;
         for (let i = 1; i < line.length; i++) {
           const a = line[i - 1],
             b = line[i];
@@ -601,13 +710,19 @@ export class CampusEnvironment {
             z = (a[1] + b[1]) / 2;
           if (tags.barrier) {
             const h = tags.barrier === "fence" ? 1.35 : 2;
-            walls.push(new THREE.BoxGeometry(length, h, 0.28).rotateY(angle).translate(x, h / 2, z));
+            const wall = new THREE.BoxGeometry(length, h + 0.5, 0.45, Math.ceil(length / 3))
+              .rotateY(angle).translate(x, (h - 0.5) / 2, z);
+            const pos = wall.attributes.position;
+            for (let j = 0; j < pos.count; j++) pos.setY(j, pos.getY(j) + this.terrainHeight(pos.getX(j), pos.getZ(j)));
+            walls.push(wall);
+            outline(a, b, h + 0.1, true);
           } else {
-            roads.push({ a, b, width, length });
+            roads.push({ a, b, width, length, station });
+            station += length;
             for (const kind of ["curb", "road"] as const) {
               const edge = kind === "curb" ? 0.45 : 0;
               batches[kind].push(
-                new THREE.PlaneGeometry(length + width * 0.44 + edge, width + edge)
+                new THREE.PlaneGeometry(length + width * 0.44 + edge, width + edge, Math.ceil(length / 3), 2)
                   .rotateX(-Math.PI / 2)
                   .rotateY(angle)
                   .translate(x, edge ? 0.055 : 0.06, z),
@@ -635,14 +750,25 @@ export class CampusEnvironment {
         }
       }
     }
-    const sw = project(116.7986, 36.5521),
-      ne = project(116.8109, 36.5658);
+    const sw = project(campusBounds.minLon, campusBounds.minLat),
+      ne = project(campusBounds.maxLon, campusBounds.maxLat);
     const viewBox = new THREE.Vector4(sw[0], ne[1], ne[0], sw[1]);
     // 远景中厘米级高度差小于深度精度时，按图层增加深度偏移。
     for (const [layer, kind] of (Object.keys(batches) as Surface[]).entries()) {
       const parts = batches[kind];
       if (!parts.length) continue;
       const g = mergeGeometries(parts);
+      // 除已置换的 ground 外，其余贴地多边形（草地/广场/道路/水面/球场）逐顶点跟随 DEM。
+      if (kind !== "ground") {
+        const positions = g.attributes.position;
+        for (let i = 0; i < positions.count; i += 1) {
+          const x = positions.getX(i);
+          const z = positions.getZ(i);
+          positions.setY(i, positions.getY(i) + this.terrainHeight(x, z));
+        }
+        positions.needsUpdate = true;
+        g.computeVertexNormals();
+      }
       if (kind === "basketball" || kind === "tennis") {
         const { uv } = g.attributes;
         for (let i = 0; i < uv.count; i++)
@@ -655,7 +781,7 @@ export class CampusEnvironment {
         map: texture(kind, anisotropy),
         roughness: kind === "water" ? 0.34 : 0.93,
         polygonOffset: true,
-        polygonOffsetUnits: (9 - layer) * 2,
+        polygonOffsetUnits: -layer * 2,
       });
       if (kind === "water") {
         mat.bumpMap = mat.map;
@@ -667,10 +793,10 @@ export class CampusEnvironment {
           layerIndex: { value: layer },
         });
         shader.vertexShader =
-          "varying vec2 campusXZ;\n" +
+          "varying vec2 campusXZ; varying float campusHeight;\n" +
           shader.vertexShader.replace(
             "#include <begin_vertex>",
-            "#include <begin_vertex>\n campusXZ = position.xz;",
+            "#include <begin_vertex>\n campusXZ = position.xz; campusHeight = position.y;",
           );
         shader.fragmentShader =
           overlay + shader.fragmentShader.replace("#include <opaque_fragment>", shading);
@@ -699,6 +825,10 @@ export class CampusEnvironment {
       this.accents.push(m);
       return m;
     };
+    const contours = new THREE.BufferGeometry();
+    contours.setAttribute('position', new THREE.Float32BufferAttribute(border, 3));
+    contours.setAttribute('color', new THREE.Float32BufferAttribute(borderColors, 3));
+    scene.add(new THREE.LineSegments(contours, new THREE.LineBasicMaterial({ vertexColors: true, toneMapped: false })));
     if (walls.length) {
       const wall = new THREE.Mesh(mergeGeometries(walls), accent(0xb9a895));
       this.streetBatch(wall.geometry, 36);
@@ -712,23 +842,21 @@ export class CampusEnvironment {
       if (width >= 4 && length > 10) {
         for (const side of [-1, 1]) {
           const edge = side * (width / 2 - 0.28);
-          for (const [s, t] of [
-            [4, 0],
-            [length - 4, 0],
-            [length - 4, 0.09],
-            [4, 0],
-            [length - 4, 0.09],
-            [4, 0.09],
-          ]) {
-            paint.push(a[0] + ux * s - uz * (edge + t), 0.071, a[1] + uz * s + ux * (edge + t));
+          // 长路段的标线也按路面采样，避免用一根弦跨过坡顶或谷底。
+          for (let start = 4; start < length - 4; start += 3) {
+            const end = Math.min(start + 3, length - 4);
+            for (const [s, t] of [[start, 0], [end, 0], [end, 0.09], [start, 0], [end, 0.09], [start, 0.09]]) {
+              const px = a[0] + ux * s - uz * (edge + t);
+              const pz = a[1] + uz * s + ux * (edge + t);
+              paint.push(px, this.terrainHeight(px, pz) + 0.071, pz);
+            }
           }
         }
       }
       for (let s = 6; s < length; s += 14) {
         for (const sign of [-1, 1]) {
-          const lamp = sign === 1 && width >= 4 && s % 42 === 6;
-          const offset = sign * (width / 2 + (lamp ? 1.2 : 3.2));
-          (lamp ? lamps : trees).push([a[0] + ux * s - uz * offset, a[1] + uz * s + ux * offset]);
+          const offset = sign * (width / 2 + 3.2);
+          trees.push([a[0] + ux * s - uz * offset, a[1] + uz * s + ux * offset]);
         }
       }
     }
@@ -772,17 +900,28 @@ export class CampusEnvironment {
       index(new THREE.Box2().setFromPoints([new THREE.Vector2(...road.a), new THREE.Vector2(...road.b)]), road);
     }
     const [gateX, gateZ] = project(...entrance);
-    const clear = ([x, z]: Point, margin: number) => {
+    const clear = ([x, z]: Point, margin: number, ownRoad?: (typeof roads)[number]) => {
       if (Math.abs(x - gateX) < 25 && z - gateZ > -5 && z - gateZ < 22) return false;
       const p = new THREE.Vector2(x, z);
       const bucket = grid.get(`${cell(x)},${cell(z)}`);
       if (bucket?.boxes.some((box) => box.distanceToPoint(p) < margin)) return false;
-      if (waters.some(({ box, ring }) => box.containsPoint(p) && inside([x, z], ring))) return false;
-      return !bucket?.roads.some(({ a, b, width, length }) => {
-        const dx = b[0] - a[0],
-          dz = b[1] - a[1];
-        const t = THREE.MathUtils.clamp(((x - a[0]) * dx + (z - a[1]) * dz) / (length * length), 0, 1);
-        return (x - a[0] - t * dx) ** 2 + (z - a[1] - t * dz) ** 2 < (width / 2 + margin) ** 2;
+      for (const { box, ring } of exclusions) {
+        if (box.distanceToPoint(p) >= margin) continue;
+        if (inside([x, z], ring)) return false;
+        for (let i = 1; i < ring.length; i++) {
+          const [ax, az] = ring[i - 1], dx = ring[i][0] - ax, dz = ring[i][1] - az;
+          const t = THREE.MathUtils.clamp(((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1), 0, 1);
+          if ((x - ax - t * dx) ** 2 + (z - az - t * dz) ** 2 < margin ** 2) return false;
+        }
+      }
+      return !bucket?.roads.some((road) => {
+        if (road === ownRoad) return false;
+        const { a, b, width, length } = road;
+        const ux = (b[0] - a[0]) / length, uz = (b[1] - a[1]) / length;
+        const along = (x - a[0]) * ux + (z - a[1]) * uz;
+        const across = (z - a[1]) * ux - (x - a[0]) * uz;
+        const pad = width * 0.22 + margin;
+        return along >= -pad && along <= length + pad && Math.abs(across) < width / 2 + margin;
       });
     };
     const instances = (g: THREE.BufferGeometry, m: THREE.Material, count: number) => {
@@ -792,42 +931,97 @@ export class CampusEnvironment {
       scene.add(mesh);
       return mesh;
     };
-    // 座椅按道路切线摆放，错开行道树，作为视觉布景而非路网节点。
-    const seats: THREE.Matrix4[] = [];
-    for (const { a, b, width, length } of roads) {
-      if (width < 4 || length < 27) continue;
-      const ux = (b[0] - a[0]) / length,
-        uz = (b[1] - a[1]) / length;
-      for (let s = 13; s < length - 6; s += 42) {
-        const side = s % 84 === 13 ? 1 : -1;
-        const offset = side * (width / 2 + 1.85);
-        const x = a[0] + ux * s - uz * offset,
-          z = a[1] + uz * s + ux * offset;
-        if (clear([x, z], 1.15))
-          seats.push(
-            new THREE.Matrix4()
-              .makeRotationY(-Math.atan2(uz, ux) + (side > 0 ? Math.PI : 0))
-              .setPosition(x, 0.04, z),
-          );
+    // 只沿传入的道路布景；同一折线的里程跨节点累加，不在每个短段重复摆放。
+    const fittings: { matrix: THREE.Matrix4; color: number }[] = [];
+    const lights: Point[] = [];
+    const dark = 0x334442, wood = 0xb76837, stone = 0xe8d6b8;
+    const reserve = (p: Point, radius: number) => {
+      index(new THREE.Box2().setFromPoints([new THREE.Vector2(...p)]).expandByScalar(radius));
+    };
+    for (const road of roads) {
+      const { a, b, length, width, station } = road;
+      const ux = (b[0] - a[0]) / length, uz = (b[1] - a[1]) / length;
+      const at = (s: number, r: number): Point => [a[0] + ux * s - uz * r, a[1] + uz * s + ux * r];
+      const rotation = new THREE.Matrix4().makeRotationY(-Math.atan2(uz, ux));
+      const part = (s: number, r: number, y: number, w: number, h: number, d: number, color: number, rise = 0) => {
+        const [x, z] = at(s, r);
+        const matrix = rotation.clone();
+        // 局部 X 轴沿道路切线剪切，两端的竖直截面与下一节相接。
+        matrix.elements[1] = rise / w;
+        matrix.scale(new THREE.Vector3(w, h, d)).setPosition(x, y, z);
+        fittings.push({ matrix, color });
+      };
+      if (width >= 2.5) {
+        for (let meter = 6 + 18 * Math.ceil((station - 6) / 18); meter < station + length; meter += 18) {
+          const s = meter - station, slot = (meter - 6) / 18;
+          const side = slot % 4 < 2 ? 1 : -1;
+          const lamp = slot % 2 === 0;
+          const r = side * (width / 2 + (lamp ? 1.3 : 1.85));
+          const p = at(s, r);
+          if (!clear(p, lamp ? 0.55 : 1.15)) continue;
+          const y = this.terrainHeight(...p);
+          if (lamp) {
+            part(s, r, y + 2.48, 0.15, 5.08, 0.15, dark);
+            part(s, r, y + 0.19, 0.32, 0.55, 0.32, dark);
+            part(s, r - side * 0.68, y + 5, 0.12, 0.12, 1.52, dark);
+            part(s, r - side * 1.34, y + 4.88, 0.36, 0.16, 0.8, 0xffefb3);
+            lights.push(at(s, r - side * 1.34));
+            reserve(p, 0.35);
+          } else {
+            const feet = [-0.73, 0.73].map(ds => ({ s: s + ds, base: this.terrainHeight(...at(s + ds, r)) }));
+            if (feet.some(f => Math.abs(f.base - y) > 0.16)) continue;
+            for (const foot of feet) {
+              part(foot.s, r, (foot.base + y + 0.36) / 2, 0.1, y + 0.56 - foot.base, 0.46, dark);
+              part(foot.s, r + side * 0.31, y + 0.68, 0.09, 0.7, 0.08, dark);
+            }
+            for (let k = 0; k < 4; k++) part(s, r + 0.14 * k - 0.21, y + 0.48, 2, 0.08, 0.125, wood);
+            for (let k = 0; k < 3; k++) part(s, r + side * 0.24, y + 0.62 + k * 0.17, 2, 0.14, 0.08, wood);
+            reserve(p, 1.04);
+            const bin = s + (s + 1.65 < length ? 1.65 : -1.65);
+            if (bin < 0 || !clear(at(bin, r), 0.5)) continue;
+            const base = this.terrainHeight(...at(bin, r));
+            part(bin, r, base + 0.36, 0.61, 0.86, 0.61, 0x366456);
+            part(bin, r, base + 0.85, 0.64, 0.13, 0.64, dark);
+            part(bin, r, base + 0.98, 0.67, 0.13, 0.67, 0xceb995);
+            reserve(at(bin, r), 0.48);
+          }
+        }
+      }
+      if (length < 1) continue;
+      const steps = Math.ceil(length / 2.4), span = length / steps;
+      for (const side of [-1, 1]) {
+        const r = side * (width / 2 + 0.18);
+        let prev = this.terrainHeight(...at(0, r)), joined = false;
+        for (let i = 0; i < steps; i++) {
+          const s = i * span, mid = s + span / 2;
+          const y0 = prev, y1 = this.terrainHeight(...at(s + span, r));
+          prev = y1;
+          const rise = y1 - y0, grade = Math.abs(rise) / span;
+          // 横穿道路、楼脚和水岸留空，坡度按每一小段两端的实际地表高差判断。
+          if (grade < 0.012 || !clear(at(mid, r), span / 2 + 0.15, road)) {
+            joined = false;
+            continue;
+          }
+          const y = (y0 + y1) / 2;
+          part(mid, r, y + 0.045, span, 0.32, 0.26, stone, rise);
+          if (grade >= 0.05) {
+            if (!joined) part(s, r, y0 + 0.6, 0.11, 1, 0.11, dark);
+            part(s + span, r, y1 + 0.6, 0.11, 1, 0.11, dark);
+            part(mid, r, y + 0.62, span, 0.07, 0.07, dark, rise);
+            part(mid, r, y + 1.1, span, 0.12, 0.15, wood, rise);
+          }
+          joined = grade >= 0.05;
+        }
       }
     }
-    if (seats.length) {
-      const parts: THREE.BufferGeometry[] = [];
-      const slat = (w: number, h: number, d: number, x: number, y: number, z: number, color: number) => {
-        const g = new THREE.BoxGeometry(w, h, d).translate(x, y, z);
-        const c = new THREE.Color(color);
-        const colors = new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 3), 3);
-        for (let i = 0; i < colors.count; i++) colors.setXYZ(i, c.r, c.g, c.b);
-        parts.push(g.setAttribute("color", colors));
-      };
-      for (const x of [-0.74, 0.74]) {
-        slat(0.075, 0.44, 0.45, x, 0.22, 0, 0x304246);
-        slat(0.065, 0.52, 0.065, x, 0.68, -0.24, 0x304246);
-      }
-      for (const z of [-0.16, 0, 0.16]) slat(1.94, 0.065, 0.145, 0, 0.465, z, 0xc48954);
-      for (const y of [0.68, 0.86]) slat(1.94, 0.145, 0.055, 0, y, -0.18, 0xb26a38);
-      const benches = instances(mergeGeometries(parts), accent(0xffffff, true), seats.length);
-      seats.forEach((matrix, index) => benches.setMatrixAt(index, matrix));
+    if (fittings.length) {
+      const furniture = instances(new THREE.BoxGeometry(), accent(0xffffff), fittings.length);
+      furniture.userData.keepParts = true;
+      const tint = new THREE.Color();
+      fittings.forEach(({ matrix, color }, i) => {
+        furniture.setMatrixAt(i, matrix);
+        furniture.setColorAt(i, tint.setHex(color));
+      });
     }
     const grove = trees.filter((p) => clear(p, treeMargin));
     if (grove.length) {
@@ -849,15 +1043,16 @@ export class CampusEnvironment {
       scene.add(shade);
       grove.forEach(([x, z], i) => {
         const scale = 0.88 + rng() * 0.38;
+        const ground = this.terrainHeight(x, z);
         shade.setMatrixAt(
           i,
           new THREE.Matrix4()
             .makeScale(scale, 1, scale)
-            .setPosition(x + 0.7 * scale, 0.078, z - 0.52 * scale),
+            .setPosition(x + 0.7 * scale, ground + 0.078, z - 0.52 * scale),
         );
         trunks.setMatrixAt(
           i,
-          new THREE.Matrix4().makeScale(scale, scale, scale).setPosition(x, 2 * scale, z),
+          new THREE.Matrix4().makeScale(scale, scale, scale).setPosition(x, ground + 2 * scale, z),
         );
         const color = new THREE.Color(palette[Math.floor(rng() * palette.length)]);
         for (const j of [0, 1, 2]) {
@@ -868,7 +1063,7 @@ export class CampusEnvironment {
             new THREE.Matrix4()
               .makeRotationY(rng() * 3)
               .makeScale(r, r * 1.2, r)
-              .setPosition(x + drift, (4.35 + j * 1.55) * scale, z + (j === 2 ? 0.34 : j * 0.18)),
+              .setPosition(x + drift, ground + (4.35 + j * 1.55) * scale, z + (j === 2 ? 0.34 : j * 0.18)),
           );
           crowns.setColorAt(i * 3 + j, color.clone().multiplyScalar(1 + j * 0.22));
         }
@@ -887,7 +1082,7 @@ export class CampusEnvironment {
           new THREE.Matrix4()
             .makeRotationY(i * 1.7)
             .makeScale(s, s * 0.8, s)
-            .setPosition(x, 0.1, z),
+            .setPosition(x, this.terrainHeight(x, z) + 0.1, z),
         ),
       );
     }
@@ -908,22 +1103,11 @@ export class CampusEnvironment {
           new THREE.Matrix4()
             .makeRotationY(i * 0.9)
             .makeScale(s, s, s)
-            .setPosition(x, 0.07, z),
+            .setPosition(x, this.terrainHeight(x, z) + 0.07, z),
         ),
       );
     }
-    const lights = lamps.filter((p) => clear(p, 0.65));
     if (lights.length) {
-      const pole = new THREE.CylinderGeometry(0.075, 0.13, 5, 6).translate(0, 2.5, 0);
-      const bulb = new THREE.SphereGeometry(0.38, 8, 5).translate(0, 5.2, 0);
-      for (const g of [pole, bulb]) {
-        const c = new THREE.Color(g === pole ? 0x454e55 : 0xffe1a6);
-        const attr = new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 3), 3);
-        for (let i = 0; i < attr.count; i++) attr.setXYZ(i, c.r, c.g, c.b);
-        g.setAttribute("color", attr);
-      }
-      const mesh = instances(mergeGeometries([pole, bulb]), accent(0xffffff, true), lights.length);
-      lights.forEach(([x, z], i) => mesh.setMatrixAt(i, new THREE.Matrix4().makeTranslation(x, 0, z)));
       // 灯下地面光斑：单一实例化批次，成本固定在一次绘制
       const pool = new THREE.InstancedMesh(
         new THREE.PlaneGeometry(8.4, 8.4).rotateX(-Math.PI / 2),
@@ -939,7 +1123,12 @@ export class CampusEnvironment {
       );
       pool.renderOrder = 2;
       this.foliage.push(pool);
-      lights.forEach(([x, z], i) => pool.setMatrixAt(i, new THREE.Matrix4().makeTranslation(x, 0.086, z)));
+      lights.forEach(([x, z], i) => {
+        const matrix = new THREE.Matrix4().makeTranslation(x, this.terrainHeight(x, z) + 0.086, z);
+        matrix.elements[1] = (this.terrainHeight(x + 2, z) - this.terrainHeight(x - 2, z)) / 4;
+        matrix.elements[9] = (this.terrainHeight(x, z + 2) - this.terrainHeight(x, z - 2)) / 4;
+        pool.setMatrixAt(i, matrix);
+      });
       scene.add(pool);
     }
   }

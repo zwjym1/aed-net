@@ -8,7 +8,8 @@ import { chromium, type Page } from "@playwright/test";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const outDir = path.join(root, "verify_shots");
 const PORT = 4176;
-const BASE_URL = `http://127.0.0.1:${PORT}`;
+const boundaryShots = process.argv.includes("--boundary");
+const BASE_URL = `http://127.0.0.1:${boundaryShots ? 5186 : PORT}`;
 
 function startServer(): ChildProcess {
   return spawn(
@@ -128,16 +129,36 @@ async function readCard(page: Page): Promise<Record<string, string>> {
 
 async function main(): Promise<void> {
   mkdirSync(outDir, { recursive: true });
-  const server = startServer();
+  const server = boundaryShots ? null : startServer();
   let browser: Awaited<ReturnType<typeof chromium.launch>> | null = null;
   try {
     await waitForServer();
-    browser = await chromium.launch({ headless: true });
+    browser = await chromium.launch({headless:true,channel:'chromium',args:['--enable-gpu','--ignore-gpu-blocklist','--use-angle=d3d11']});
     const context = await browser.newContext({
       viewport: { width: 1920, height: 1080 },
       deviceScaleFactor: 1,
     });
     const page = await context.newPage();
+    if (!boundaryShots) {
+      page.on('pageerror', error=>console.error(error));
+      page.on('console', msg=>{if(msg.type()==='error')console.error(msg.text())});
+      await page.goto(BASE_URL);
+      const snap=async (name:string)=>{
+        await page.locator('canvas[data-ready=true]').waitFor({timeout:15000});
+        const stats=await page.locator('canvas').evaluate(c=>{const gl=c.getContext('webgl2')!,ext=gl.getExtension('WEBGL_debug_renderer_info');return {calls:c.dataset.calls, gpu:ext&&gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)}});
+        console.log(name,stats,'FPS', (await measureRafFps(page,2000)).toFixed(1));
+        await page.screenshot({path:path.join(outDir,`verify_${name}.png`)});
+      };
+      const click=(key:string)=>page.locator(`[data-do="${key}"]`).first().click();
+      await snap('01_step1_day_overview');
+      await page.locator('button[data-do^="b:"]').first().click();
+      await snap('02_dual_route_slope_crowd');
+      await click('s2');await click('night');await click('f2');await click('solve');
+      await snap('03_step2_night_24h_dispatch');
+      await click('morning');await click('s3');
+      await snap('04_step3_export_preview');
+      return;
+    }
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(String(error)));
     page.on("console", (message) => {
@@ -146,9 +167,49 @@ async function main(): Promise<void> {
       }
     });
 
-    await page.goto(`${BASE_URL}/#campus`);
-    await waitReady(page);
+    if (boundaryShots) {
+      // 在独立页面挂载原生 Three 校区，避免沙盘首页的其他渲染器占用 GPU。
+      await page.route(`${BASE_URL}/campus-boundary.html`, route => route.fulfill({
+        contentType: "text/html",
+        body: `<!doctype html><meta charset="utf-8"><div id="campus-real-view"></div>
+          <script type="module">
+            import '/src/ui/styles.css';
+            import { initCampusRealView } from '/src/ui/campusRealView.ts';
+            initCampusRealView(document.getElementById('campus-real-view'));
+          </script>`,
+      }));
+    }
+    await page.goto(`${BASE_URL}/${boundaryShots ? 'campus-boundary.html' : ''}#campus`);
+    try {
+      await waitReady(page);
+    } catch (failure) {
+      console.error(errors.slice(0, 3));
+      throw failure;
+    }
     const summary = await readSummary(page);
+    if (boundaryShots) {
+      for (const view of ["top", "oblique", "people"]) {
+        if (view === "people") await page.locator("#campus-detail").selectOption("people");
+        if (view === "oblique") {
+          await page.locator("#campus-heat-toggle").click();
+          await page.keyboard.press("2");
+          await page.waitForTimeout(2000);
+        }
+        const host = page.locator('#campus-3d-host');
+        await page.locator('#campus-3d-host[data-cached="true"]').waitFor({ timeout: 8000 });
+        const fps = await measureRafFps(page);
+        console.log(view, fps.toFixed(1), await host.evaluate(el => ({
+          calls: el.dataset.drawCalls, alternateCalls: el.dataset.alternateCalls,
+          scale: el.dataset.resolutionScale, particles: el.dataset.particles,
+        })));
+        const file = path.join(outDir, `changqing-fit-${view}-1920x1080.png`);
+        await page.screenshot({ path: file });
+        console.log(file);
+      }
+      console.log({ summary, errors });
+      if (errors.length || summary.buildings !== "75") throw new Error("校界场景检查失败");
+      return;
+    }
     const rafFpsTop = await measureRafFps(page);
 
     const topFile = "campus-real-top-1920x1080.png";
@@ -349,7 +410,7 @@ async function main(): Promise<void> {
     if (browser) {
       await browser.close();
     }
-    stopServer(server);
+    if (server) stopServer(server);
   }
 }
 

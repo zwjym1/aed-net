@@ -14,16 +14,14 @@ export interface BuildingVisualMeta {
   isLandmark?: boolean;
   hasNightGateLock?: boolean;
   door?: [number, number];
+  /** DEM 相对基准面海拔（米），用于把建筑基底锚定到真实地形。 */
+  baseElevation?: number;
+  foundationDepth?: number;
 }
 
 const BASE = 0.15;
-const paint = {
-  red_brick: "#A65B46",
-  modern_teaching: "#D8D3C8",
-  glass_library: "#4B677F",
-  dorm_balcony: "#DFCEBA",
-  stadium_arc: "#C3CAD3",
-};
+const BAYS = 8;
+const brick = ["#A14E37", "#A55842", "#94432F", "#B26147"];
 type Surface = FacadeTheme | "roof";
 const textures = new Map<Surface, { map: THREE.CanvasTexture; relief: THREE.CanvasTexture }>();
 
@@ -38,23 +36,24 @@ function texture(surface: Surface) {
   if (cached) return cached;
   const canvas = () => {
     const el = document.createElement("canvas");
-    el.width = el.height = 512;
+    el.width = surface === "roof" ? 512 : BAYS * 128;
+    el.height = surface === "roof" ? 512 : 128;
     return el.getContext("2d")!;
   };
   const color = canvas(),
     relief = canvas();
   // 红通道为凹凸高度，绿通道为粗糙度。
-  const rect = (x: number, y: number, w: number, h: number, fill: string, height = 160, glass = false) => {
+  const rect = (x: number, y: number, w: number, h: number, fill: string | CanvasGradient, height = 160, glass = false) => {
     color.fillStyle = fill;
     color.fillRect(x, y, w, h);
     relief.fillStyle = `rgb(${height},${glass ? 46 : 217},0)`;
     relief.fillRect(x, y, w, h);
   };
   if (surface === "roof") {
-    rect(0, 0, 512, 512, "#94989A");
+    rect(0, 0, 512, 512, "#AB9C88");
     for (let x = 0; x < 512; x += 64) {
-      rect(x, 0, 2, 512, "#747D81", 190);
-      rect(x, (x * 3) % 512, 64, 2, "#7E858A", 188);
+      rect(x, 0, 2, 512, "#857361", 190);
+      rect(x, (x * 3) % 512, 64, 2, "#90806D", 188);
     }
     for (let i = 0; i < 4500; i++) {
       const n = hash(`roof${i}`);
@@ -62,64 +61,58 @@ function texture(surface: Surface) {
       color.fillRect(n % 512, (n >>> 10) % 512, 1 + (n % 6), 1 + (n % 9));
     }
   } else {
-    rect(0, 0, 512, 512, paint[surface]);
-    // 每五开间重复一次，各楼层错开暖窗位置。
-    color.scale(512 / 500, 512 / 100);
-    relief.scale(512 / 500, 512 / 100);
-    if (surface === "red_brick") {
-      for (let y = 0; y < 100; y += 4) {
-        rect(0, y, 500, 0.5, "#C99A82", 102);
-        for (let x = (y % 8) * 1.25; x < 500; x += 10) rect(x, y, 0.8, 4, "#C99A82", 102);
+    // 每层一行完整的窗格。砖、窗楣和石质腰线共享一张色图与凹凸图。
+    const width = color.canvas.width;
+    rect(0, 0, width, 128, "#CD937B", 120);
+    for (let y = 0; y < 128; y += 4) {
+      for (let x = y % 8 ? -4 : 0; x < width; x += 8) {
+        rect(x, y, 7.5, 3.5, brick[(hash(`${x}:${y}`) >>> 16) % brick.length]);
       }
     }
-    for (let i = 0; i < 5; i++) {
-      const x = 100 * i;
-      const pane = (left: number, top: number, w: number, h: number) => {
-        rect(x + left, top, w, h, "#253746", 90);
-        rect(
-          x + left + 2,
-          top + 2,
-          w - 4,
-          h - 4,
-          i === 2 && surface === "red_brick"
-            ? "#FFE1A8"
-            : surface === "glass_library"
-              ? paint[surface]
-              : "#40566A",
-          106,
-          true,
-        );
-        rect(x + left + w / 2 - 1, top, 2, h, "#253542", 138);
-        rect(x + left, top + h * 0.32, w, 1.4, "#263B49", 138);
+    rect(0, 0, width, 6, "#E8D6B8", 215);
+    rect(0, 6, width, 3, "#683326", 126);
+    for (let i = 0; i < BAYS; i++) {
+      const x = 128 * i;
+      if (i % 4 === 0) {
+        rect(x, 6, 10, 122, "#E1C9A8", 198);
+        rect(x + 10, 6, 3, 122, "#783D2C", 128);
+      }
+      const pane = (top: number, w: number, h: number, columns: number) => {
+        const left = x + (128 - w) / 2;
+        const lit = surface !== "glass_library" && [0, 2, 3, 5, 7].includes(i);
+        const glass = color.createLinearGradient(0, top, 0, top + h);
+        glass.addColorStop(0, lit ? "#FFF6C6" : "#9FC2D0");
+        glass.addColorStop(1, lit ? "#EDAC63" : "#334C61");
+        rect(left, top, w, h, "#E6D8C3", 195);
+        rect(left + 2, top + 2, w - 4, h - 4, "#452D28", 135);
+        rect(left + 5, top + 5, w - 10, h - 10, glass, 96, true);
+        for (let j = 1; j < columns; j++) {
+          rect(left + 4 + (w - 8) * j / columns - 1, top + 4, 2, h - 8, "#452D28", 142);
+        }
+        rect(left + 4, top + Math.round(h * 0.3), w - 8, 2, "#452D28", 142);
+        rect(left - 3, top + h + 2, w + 6, 4, "#632E22", 126);
+        rect(left - 3, top + h - 2, w + 6, 5, "#FFF1D5", 225);
       };
       switch (surface) {
         case "red_brick":
-          pane(19, 19, 62, 54);
-          rect(x + 15, 73, 70, 4, "#E3C4A6", 220);
+          pane(23, 90, 73, 3);
           break;
         case "modern_teaching":
-          rect(x, 16, 100, 56, "#293847", 118);
-          pane(4, 19, 92, 49);
-          rect(x, 72, 100, 3, "#ABA69E", 200);
+          pane(24, 102, 66, 4);
           break;
         case "glass_library":
-          pane(0, 0, 100, 98);
-          for (let k = 0; k < 100; k += 25) rect(x + k, 0, 3, 100, "#93A9B8", 222);
+          pane(14, 102, 103, 3);
           break;
         case "dorm_balcony":
-          pane(10, 12, 65, 80);
-          rect(x + 78, 42, 20, 14, "#F3EEE6", 210);
-          for (let y = 44; y < 56; y += 3) rect(x + 80, y, 16, 1, "#717E86");
-          for (let k = 6; k < 100; k += 8) rect(x + k, 65, 1.6, 28, "#38434B", 205);
-          rect(x, 64, 100, 3, "#38434B", 215);
-          rect(x, 92, 100, 8, "#B8AA99", 230);
+          pane(21, 86, 89, 3);
+          for (let k = 16; k <= 112; k += 8) rect(x + k, 80, 2, 28, "#38434B", 205);
+          rect(x + 15, 78, 100, 4, "#38434B", 215);
+          rect(x + 12, 108, 104, 8, "#E8D6B8", 235);
           break;
         case "stadium_arc":
-          for (let k = 0; k < 100; k += 10) {
-            rect(x + k, 0, 2, 100, "#9AA6B2", 95);
-            rect(x + k + 2, 0, 2, 100, "#E9EFF4", 215);
-          }
-          pane(0, 18, 100, 24);
+          pane(20, 102, 42, 4);
+          rect(x, 9, 10, 119, "#E1C9A8", 205);
+          break;
       }
     }
   }
@@ -155,24 +148,36 @@ function materials(theme: FacadeTheme, mix: THREE.IUniform<number>) {
     side: THREE.DoubleSide,
     forceSinglePass: true,
   });
+  // 用同一顶点属性控制整楼夜锁亮度，避免按门禁状态拆批。
+  const surfaceShader = (shader: THREE.WebGLProgramParametersWithUniforms) => {
+    shader.vertexShader = `attribute float surface, nightScale; varying float kind, brightness;\n${shader.vertexShader}`.replace(
+      "#include <begin_vertex>",
+      "#include <begin_vertex>\nkind = surface; brightness = nightScale;",
+    );
+    shader.fragmentShader = `varying float kind, brightness;\n${shader.fragmentShader}`;
+  };
+  tactical.onBeforeCompile = (shader) => {
+    surfaceShader(shader);
+    shader.fragmentShader = shader.fragmentShader.replace(
+      "#include <opaque_fragment>",
+      "outgoingLight *= brightness;\n#include <opaque_fragment>",
+    );
+  };
   // 过渡时共享绘制，战术态完成后跳过光照。
   standard.onBeforeCompile = (shader) => {
-    shader.uniforms.roofMap = { value: texture("roof").map };
-    shader.uniforms.glazing = { value: Number(theme === "glass_library") };
+    surfaceShader(shader);
     shader.uniforms.tacticalMix = mix;
     shader.uniforms.tacticalColor = { value: tactical.color };
-    shader.vertexShader = `attribute float surface; varying float kind;\n${shader.vertexShader}`.replace(
-      "#include <begin_vertex>",
-      "#include <begin_vertex>\nkind = surface;",
-    );
-    shader.fragmentShader = `uniform sampler2D roofMap; uniform float tacticalMix, glazing;
-      uniform vec3 tacticalColor; varying float kind;\n${shader.fragmentShader}`
+    shader.fragmentShader = `uniform float tacticalMix; uniform vec3 tacticalColor;\n${shader.fragmentShader}`;
+    shader.uniforms.roofMap = { value: texture("roof").map };
+    shader.uniforms.glazing = { value: Number(theme === "glass_library") };
+    shader.fragmentShader = `uniform sampler2D roofMap; uniform float glazing;\n${shader.fragmentShader}`
       .replace(
         "#include <map_fragment>",
         `#include <map_fragment>
         vec3 roofColor = texture2D(roofMap, vMapUv).rgb;
         if (kind > 0.5) diffuseColor.rgb = kind > 1.5 ? vec3(0.175,0.16,0.145) : roofColor;
-        if (kind > 2.5) diffuseColor.rgb=vec3(.52,.43,.31);
+        if (kind > 2.5) diffuseColor.rgb=vec3(.81,.68,.49);
         if (kind > 3.5 && kind < 4.5) totalEmissiveRadiance=vec3(1.8,1.31,.78);
         if (kind > 4.5) {
           diffuseColor.rgb=vec3(.075,.21,.25);
@@ -193,10 +198,10 @@ function materials(theme: FacadeTheme, mix: THREE.IUniform<number>) {
         "#include <opaque_fragment>",
         `if(kind<.5) {
           float reflection=pow(1.-abs(dot(normal,normalize(vViewPosition))),2.);
-          outgoingLight += diffuseColor.rgb*.24 + vec3(.016,.025,.035);
-          outgoingLight += glazing * vec3(.07,.18,.25)*(.41+reflection+.24*fract(vMapUv.y));
-        } else if(kind<1.5) outgoingLight += mix(vec3(.18,.14,.105),vec3(.065,.15,.19),glazing);
-        outgoingLight = mix(outgoingLight, tacticalColor, tacticalMix);
+          outgoingLight += diffuseColor.rgb * vec3(.32,.27,.22);
+          outgoingLight += glazing * vec3(.05,.13,.17)*(.41+reflection+.24*fract(vMapUv.y));
+        } else if(kind<1.5) outgoingLight += vec3(.065,.048,.035);
+        outgoingLight = mix(outgoingLight, tacticalColor * brightness, tacticalMix);
         #include <opaque_fragment>`,
       );
   };
@@ -294,10 +299,11 @@ function roofProfile(ring: Point[], type: RoofType) {
 }
 
 type Range = { startFace: number; endFace: number; buildingId: string };
-type Part = { geometry: THREE.BufferGeometry; id: string; distant?: THREE.BufferGeometry };
+type Part = { geometry: THREE.BufferGeometry; id: string };
 
 export class CampusFacadeFactory {
   readonly picks: { mesh: THREE.Mesh; ranges: Range[] }[] = [];
+  private readonly layers: { group: THREE.Group; lift: number }[] = [];
   readonly heroes = new Map<string, THREE.Group>();
   private readonly mix = { value: 0 };
   private readonly frustum = new THREE.Frustum();
@@ -321,7 +327,6 @@ export class CampusFacadeFactory {
     for (const update of this.visibility) update(camera);
   }
   private explode = 1;
-  private readonly layers: { group: THREE.Group; lift: number }[] = [];
   private readonly moving: { geometry: THREE.BufferGeometry; start: number; ys: number[]; lift: number }[] =
     [];
   private readonly batches: ({ mesh: THREE.Mesh } & ReturnType<typeof materials>)[] = [];
@@ -330,29 +335,28 @@ export class CampusFacadeFactory {
     transparent: true,
     depthWrite: false,
   });
-  private readonly metal = new THREE.MeshStandardMaterial({ color: 0xb5bcc1, roughness: 0.77 });
+  private readonly metal = new THREE.MeshStandardMaterial({ color: 0xc5ad90, roughness: 0.77 });
   private units?: THREE.InstancedMesh;
   private anchors: { p: Point; y: number; lift: number }[] = [];
 
   build(metas: BuildingVisualMeta[]): THREE.Group {
-    this.picks.length = this.layers.length = this.batches.length = 0;
+    this.picks.length = this.batches.length = 0;
     this.moving.length = this.visibility.length = 0;
     this.heroes.clear();
+    this.layers.length = 0;
     this.anchors = [];
     this.units = undefined;
     const root = new THREE.Group();
     const palette = new Map<FacadeTheme, ReturnType<typeof materials>>();
-    const background = new Map<FacadeTheme, Part[]>();
+    const core = new Map<FacadeTheme, Part[]>();
     const lines: number[] = [],
       colors: number[] = [];
     const lineGeo = new THREE.BufferGeometry();
-    // 英雄楼按层独立拾取，不进入背景合批。
+    // 英雄楼独立成批，按楼层顶点区间展开。
     const batch = (parent: THREE.Group, theme: FacadeTheme, parts: Part[]) => {
       if (!palette.has(theme)) palette.set(theme, materials(theme, this.mix));
       const pair = palette.get(theme)!;
-      // 远景顶点放在同一主题缓冲区尾部，不增加材质和绘制批次。
       const geometries = parts.map((p) => p.geometry);
-      for (const part of parts) if (part.distant) geometries.push(part.distant);
       const geo = geometries.length === 1 ? geometries[0] : mergeGeometries(geometries);
       const mesh = new THREE.Mesh(geo, pair.standard);
       mesh.castShadow = mesh.receiveShadow = true;
@@ -375,27 +379,17 @@ export class CampusFacadeFactory {
         // 跟跑时只更新可见建筑的索引，保留主题合批和射线命中楼号。
         const fullCount = start;
         geo.setDrawRange(0, fullCount);
-        const distant = parts.map(({ distant }) => {
-          if (!distant) return null;
-          const first = start;
-          start += distant.attributes.position.count;
-          distant.dispose();
-          return { first, end: start };
-        });
         const pos = geo.getAttribute("position");
-        const index = new THREE.BufferAttribute(new Uint32Array(pos.count), 1).setUsage(
-          THREE.DynamicDrawUsage,
-        );
+        const index = new THREE.BufferAttribute(new Uint32Array(pos.count), 1).setUsage(THREE.DynamicDrawUsage);
         const point = new THREE.Vector3();
         const boxes = ranges.map(({ startFace, endFace }) => {
           const box = new THREE.Box3();
-          for (let i = startFace * 3; i < endFace * 3; i++)
-            box.expandByPoint(point.fromBufferAttribute(pos, i));
+          for (let i = startFace * 3; i < endFace * 3; i++) box.expandByPoint(point.fromBufferAttribute(pos, i));
           return box;
         });
         let previous = "";
-        let lastCameraPosition = new THREE.Vector3(Infinity, Infinity, Infinity);
-        let lastCameraRotation = new THREE.Quaternion();
+        const lastCameraPosition = new THREE.Vector3();
+        const lastCameraRotation = new THREE.Quaternion();
         let lastMovingCamera = false;
         let lastUpdate = -Infinity;
         this.visibility.push((camera) => {
@@ -410,18 +404,13 @@ export class CampusFacadeFactory {
           }
           const positionMoved = lastCameraPosition.distanceToSquared(camera.position) > 9;
           const rotated = lastCameraRotation.angleTo(camera.quaternion) > 0.05;
-          if (this.movingCamera && performance.now() - lastUpdate < 100) return;
-          if (!positionMoved && !rotated && lastMovingCamera === this.movingCamera) return;
+          if (previous && this.movingCamera && performance.now() - lastUpdate < 100) return;
+          if (previous && !positionMoved && !rotated && lastMovingCamera === this.movingCamera) return;
           lastUpdate = performance.now();
           lastCameraPosition.copy(camera.position);
           lastCameraRotation.copy(camera.quaternion);
           lastMovingCamera = this.movingCamera;
-          const keep = boxes.map((box, i) => {
-            const distance = box.distanceToPoint(camera.position);
-            if (distance >= 420 || !this.frustum.intersectsBox(box)) return 0;
-            const threshold = previous[i] === "2" ? 105 : 125;
-            return this.movingCamera && distant[i] && distance > threshold ? 2 : 1;
-          });
+          const keep = boxes.map((box) => Number(box.distanceToPoint(camera.position) < 420 && this.frustum.intersectsBox(box)));
           const key = keep.join("");
           if (key === previous) return;
           previous = key;
@@ -430,9 +419,7 @@ export class CampusFacadeFactory {
           ranges.forEach(({ startFace, endFace, buildingId }, i) => {
             if (!keep[i]) return;
             const start = n / 3;
-            const proxy = keep[i] === 2 ? distant[i] : null;
-            const end = proxy?.end ?? endFace * 3;
-            for (let j = proxy?.first ?? startFace * 3; j < end; j++) index.array[n++] = j;
+            for (let j = startFace * 3; j < endFace * 3; j++) index.array[n++] = j;
             pick.ranges.push({ buildingId, startFace: start, endFace: n / 3 });
           });
           index.clearUpdateRanges();
@@ -452,10 +439,11 @@ export class CampusFacadeFactory {
       const h = m.floorHeight ?? (m.facadeTheme === "dorm_balcony" ? 3.1 : 3.6),
         levels = Math.max(1, Math.floor(m.levels)),
         seed = hash(m.id);
+      const baseY = BASE + (m.baseElevation ?? 0);
       const hero = m.isHero ? new THREE.Group() : null;
       if (hero) {
         hero.name = m.id;
-        hero.position.y = BASE;
+        hero.position.y = baseY;
         root.add(hero);
         this.heroes.set(m.id, hero);
       }
@@ -485,21 +473,34 @@ export class CampusFacadeFactory {
       for (let f = 0; f < levels; f++) {
         const top = f === levels - 1,
           lift = hero ? f * h : 0;
-        const y = hero ? 0 : BASE + f * h,
+        const y = hero ? 0 : baseY + f * h,
           ceiling = y + h;
+        if (f === 0) {
+          const depth = Math.max(2.5, m.foundationDepth ?? 0);
+          const skirtTop = hero ? 0 : baseY;
+          for (const { a, b } of edges) {
+            vertex(a, skirtTop - depth, 2);
+            vertex(a, skirtTop, 2);
+            vertex(b, skirtTop, 2);
+            vertex(a, skirtTop - depth, 2);
+            vertex(b, skirtTop, 2);
+            vertex(b, skirtTop - depth, 2);
+          }
+        }
         const lineStart = lines.length;
         const line = (a: Point, low: number, b: Point, high: number) => {
-          lines.push(a.x, BASE + h * f + low, a.y, b.x, BASE + h * f + high, b.y);
+          lines.push(a.x, baseY + h * f + low, a.y, b.x, baseY + h * f + high, b.y);
           colors.push(tint.r, tint.g, tint.b, tint.r, tint.g, tint.b);
         };
         for (const edge of edges) {
           const { a, b, len, inward } = edge;
-          const bays = len / 3.4;
-          const bayOffset = hash(`${seed}:${f}`) % 5;
+          const bays = Math.round(len / 3.5);
+          // 层间仅错开半幅纹理，确保每四开间的石柱上下对齐。
+          const bayOffset = (seed % 4) + (hash(`${seed}:${f}`) % 2) * (BAYS / 2);
           const wall = (l: number, r: number, low: number, high: number, kind: number) => {
             if (l >= r || low >= high) return;
             const add = (t: number, z: number) =>
-              vertex(lerp(a, b, t), y + z, kind, (bayOffset + bays * t) / 5, z / h);
+              vertex(lerp(a, b, t), y + z, kind, bays ? (bayOffset + bays * t) / BAYS : 0.006, z / h);
             add(l, low);
             add(l, high);
             add(r, high);
@@ -508,7 +509,7 @@ export class CampusFacadeFactory {
             add(r, low);
           };
           const panel = (l: number, r: number) => {
-            const base = !f && feature ? Math.min(0.9, h) : 0;
+            const base = !f ? Math.min(0.2, h) : 0;
             wall(l, r, 0, base, 2);
             wall(l, r, base, h, 0);
           };
@@ -549,13 +550,17 @@ export class CampusFacadeFactory {
               strip(face, outer, 0, clear, 3);
               strip(outer, outer.clone().addScaledVector(inward, 0.16), 0, clear, 2);
             }
-            const p = left.clone().addScaledVector(inward, feature ? -2 : -0.26),
-              q = right.clone().addScaledVector(inward, feature ? -2 : -0.26);
-            quad(left, right, q, p, y + clear, 2);
-            quad(left, right, q, p, y + clear + 0.11, 1);
-            strip(p, q, clear, clear + 0.11, 3);
-            strip(left, p, clear, clear + 0.11, 2);
-            strip(right, q, clear, clear + 0.11, 2);
+            const depth = feature ? 2.6 : 1.65;
+            const start = left.clone().addScaledVector(tangent, -0.65),
+              end = right.clone().addScaledVector(tangent, 0.65);
+            const p = start.clone().addScaledVector(inward, -depth),
+              q = end.clone().addScaledVector(inward, -depth);
+            const cap = clear + 0.22;
+            quad(start, end, q, p, y + clear, 2);
+            quad(start, end, q, p, y + cap, 3);
+            strip(p, q, clear, cap, 3);
+            strip(start, p, clear, cap, 3);
+            strip(end, q, clear, cap, 3);
             if (feature) {
               const u = p.clone().addScaledVector(inward, 0.23),
                 v = q.clone().addScaledVector(inward, 0.23);
@@ -581,10 +586,7 @@ export class CampusFacadeFactory {
                 strip(handle, handle.clone().addScaledVector(inward, 0.05), 0.82, 1.39, 3);
               }
               if (clear > 2.7) strip(at(0.12, 0.17), at(0.88, 0.17), 2.5, 2.62, 3);
-              const front = left
-                .clone()
-                .addScaledVector(inward, -2)
-                .lerp(right.clone().addScaledVector(inward, -2), 0.5);
+              const front = lerp(p, q, 0.5).addScaledVector(inward, -0.01);
               // 雨棚前沿灯带
               strip(
                 front.clone().addScaledVector(tangent, -1.3),
@@ -601,11 +603,11 @@ export class CampusFacadeFactory {
           }
           line(a, 0, a, h);
           if (hero || top) line(a, h, b, h);
-          if (feature && len > 3.4 && f > 0) {
-            // 细挑檐和收边在近景形成连续阴影，远景仍与墙体同批绘制。
-            const p = a.clone().addScaledVector(inward, -0.19),
-              q = b.clone().addScaledVector(inward, -0.19);
-            quad(a, b, q, p, y + 0.08, 1);
+          if (len > 3.4 && f > 0 && (feature || m.facadeTheme === "dorm_balcony")) {
+            const overhang = m.facadeTheme === "dorm_balcony" ? -0.42 : -0.19;
+            const p = a.clone().addScaledVector(inward, overhang),
+              q = b.clone().addScaledVector(inward, overhang);
+            quad(a, b, q, p, y + 0.08, 3);
             for (const [point, dy] of [
               [p, 0],
               [q, 0],
@@ -618,21 +620,22 @@ export class CampusFacadeFactory {
           }
           if (!top) continue;
           if (m.roofType === "flat_parapet") {
-            const p = a.clone().addScaledVector(inward, 0.35),
-              q = b.clone().addScaledVector(inward, 0.35);
-            wall(0, 1, h, h + 0.45, 1);
-            quad(a, p, q, b, ceiling + 0.45, 1);
+            const p = a.clone().addScaledVector(inward, 0.45),
+              q = b.clone().addScaledVector(inward, 0.45);
+            const parapet = 0.72;
+            wall(0, 1, h, h + parapet, 3);
+            quad(a, p, q, b, ceiling + parapet, 2);
             for (const [point, dy] of [
               [p, 0],
               [q, 0],
-              [q, 0.45],
+              [q, parapet],
               [p, 0],
-              [q, 0.45],
-              [p, 0.45],
+              [q, parapet],
+              [p, parapet],
             ] as const) {
-              vertex(point, ceiling + dy, 1, (point.x + point.y) / 8, dy / 8);
+              vertex(point, ceiling + dy, 3);
             }
-            line(a, h + 0.45, b, h + 0.45);
+            line(a, h + parapet, b, h + parapet);
           } else {
             let p = a;
             for (const t of [...roof.split(a, b), 1]) {
@@ -662,7 +665,7 @@ export class CampusFacadeFactory {
           }
           if (m.roofType === "flat_parapet") {
             for (const p of equipment(ring, seed))
-              this.anchors.push({ p, y: BASE + levels * h + 0.55, lift });
+              this.anchors.push({ p, y: baseY + levels * h + 0.55, lift });
           }
         }
         if (lift)
@@ -693,40 +696,19 @@ export class CampusFacadeFactory {
         geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
         geometry.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
         geometry.setAttribute("surface", new THREE.Float32BufferAttribute(surface, 1));
+        const brightness = (feature ? 1 : 0.55) * (m.hasNightGateLock ? 0.65 : 1);
+        geometry.setAttribute("nightScale", new THREE.BufferAttribute(new Float32Array(surface.length).fill(brightness), 1));
         geometry.computeVertexNormals();
         positions.length = uv.length = surface.length = 0;
         const part: Part = { geometry, id: m.id };
-        if (!feature && m.roofType === "flat_parapet") {
-          // 每段外墙用一对三角形重复楼层纹理，保持原始轮廓和女儿墙高度。
-          const height = ceiling + 0.45;
-          for (const { a, b, len } of edges) {
-            const u = len / 17;
-            vertex(a, BASE, 0, 0, 0);
-            vertex(a, height, 0, 0, levels);
-            vertex(b, height, 0, u, levels);
-            vertex(a, BASE, 0, 0, 0);
-            vertex(b, height, 0, u, levels);
-            vertex(b, BASE, 0, u, 0);
-          }
-          for (const poly of roof.faces) {
-            for (let i = 2; i < poly.length; i++) {
-              for (const p of [poly[0], poly[i], poly[i - 1]]) vertex(p, height);
-            }
-          }
-          part.distant = new THREE.BufferGeometry();
-          part.distant.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-          part.distant.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
-          part.distant.setAttribute("surface", new THREE.Float32BufferAttribute(surface, 1));
-          part.distant.computeVertexNormals();
-        }
         if (layer) batch(layer, m.facadeTheme, [part]);
         else {
-          if (!background.has(m.facadeTheme)) background.set(m.facadeTheme, []);
-          background.get(m.facadeTheme)!.push(part);
+          if (!core.has(m.facadeTheme)) core.set(m.facadeTheme, []);
+          core.get(m.facadeTheme)!.push(part);
         }
       }
     }
-    for (const [theme, parts] of background) batch(root, theme, parts);
+    for (const [theme, parts] of core) batch(root, theme, parts);
     if (lines.length) {
       lineGeo.setAttribute("position", new THREE.Float32BufferAttribute(lines, 3));
       lineGeo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
@@ -735,11 +717,12 @@ export class CampusFacadeFactory {
       root.add(wire);
     }
     if (this.anchors.length) {
-      this.units = new THREE.InstancedMesh(
-        new THREE.BoxGeometry(2.4, 1.1, 1.7),
-        this.metal,
-        this.anchors.length,
-      );
+      const casing = new THREE.BoxGeometry(2.4, 1.1, 1.7);
+      const lid = new THREE.BoxGeometry(2.6, 0.16, 1.9).translate(0, 0.63, 0);
+      const unit = mergeGeometries([casing, lid]);
+      this.units = new THREE.InstancedMesh(unit, this.metal, this.anchors.length);
+      casing.dispose();
+      lid.dispose();
       root.add(this.units);
     }
     this.setExplodeFactor(this.explode);

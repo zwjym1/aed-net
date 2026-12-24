@@ -49,8 +49,8 @@ async function waitSettled(page: Page): Promise<void> {
 }
 
 async function openApp(page: Page): Promise<void> {
-  await page.goto("/");
-  // 首屏为普通用户故事视图，先进入工程师视图再验证原有蓝图界面
+  await page.goto("/#classic");
+  // `/` 现为校园实景 3D；旧版蓝图故事视图从 `#classic` 进入，再进入工程师视图验证原有蓝图界面
   await page.locator("#open-engineer").click();
   await expect(page.locator("#story-screen")).toBeHidden();
   await expect(page.locator("#metric-optimal3d")).toHaveText("86.24%");

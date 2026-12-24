@@ -1,10 +1,6 @@
 import campusGeoRaw from "../../data/campus_qilu_changqing.geojson?raw";
-import {
-  buildCampusGraph,
-  type CampusAedCandidate,
-  type CampusGeoJson,
-  type CampusGraph,
-} from "../kernel/campusGraph";
+import { changqingCampus } from "../data/changqingCampus";
+import type { CampusAedCandidate, CampusGraph } from "../kernel/campusGraph";
 import {
   solveCampusSpatiotemporalMclp,
   type PeriodCoverage,
@@ -41,12 +37,10 @@ function ensureGraph(): CampusGraph {
   if (graph) {
     return graph;
   }
-  const parsed = JSON.parse(campusGeoRaw) as CampusGeoJson;
-  const features = parsed.features ?? [];
+  const { geojson: { features }, graph: campusGraph } = changqingCampus(campusGeoRaw);
+  graph = campusGraph;
   campusStats = {
-    buildings: features.filter(
-      (f) => typeof f.properties.building === "string" && f.properties.building !== "no",
-    ).length,
+    buildings: graph.buildings.length,
     roads: features.filter(
       (f) => typeof f.properties.highway === "string" && f.geometry.type === "LineString",
     ).length,
@@ -54,7 +48,6 @@ function ensureGraph(): CampusGraph {
     waters: features.filter((f) => f.properties.natural === "water").length,
     entrances: features.filter((f) => f.properties.entrance).length,
   };
-  graph = buildCampusGraph(parsed);
   return graph;
 }
 

@@ -96,6 +96,45 @@ export interface OutdoorConnectivity {
   totalLengthM: number;
 }
 
+/** 合规近邻桥接统计（deterministic connector_footway）。 */
+export interface OutdoorBridgeRecord {
+  src: string;
+  dst: string;
+  lengthM: number;
+  /** 该桥接是否超过主口径最大桥接距离（为达成连通目标而确定性放宽）。 */
+  relaxed: boolean;
+}
+
+export interface OutdoorBridgingStats {
+  /** 桥接前原始连通分量数。 */
+  componentsBefore: number;
+  /** 桥接后剩余连通分量数。 */
+  componentsAfter: number;
+  /** 新增 connector_footway 无向桥数量。 */
+  bridgeCount: number;
+  /** 新增 connector_footway 有向边数量（双向即 2×桥数）。 */
+  bridgeEdgeCount: number;
+  /** 被桥接并入的孤立分量数。 */
+  bridgedComponentCount: number;
+  /** 主口径最大桥接距离（米）。 */
+  maxBridgeLimitM: number;
+  /** 实际用到的最大桥接长度（米）。 */
+  maxBridgeLengthM: number;
+  /** 放宽口径后实际生效的最大桥接上限（米）。 */
+  effectiveMaxBridgeLimitM: number;
+  relaxedBridgeCount: number;
+  bridgeLengthTotalM: number;
+  targetSharePct: number;
+  bridges: OutdoorBridgeRecord[];
+}
+
+export interface CampusObstacleGeometry {
+  /** 围墙 / fence 折线（已投影到本地米制坐标）。 */
+  barriers: Vec2[][];
+  /** 水体多边形外环（已投影到本地米制坐标）。 */
+  waters: Vec2[][];
+}
+
 export interface CampusGraphOptions {
   origin?: { lon: number; lat: number };
   walkSpeedMps?: number;
@@ -108,6 +147,10 @@ export interface CampusGraphOptions {
   elevatorTravelSecPerFloor?: number;
   portalDelaySec?: number;
   includeElevators?: boolean;
+  /** 主口径合规桥接最大距离（米），默认 35。 */
+  bridgeMaxDistanceM?: number;
+  /** 连通性目标（最大分量占比 %），默认 99.5；超出主口径时会确定性放宽桥接上限。 */
+  bridgeTargetSharePct?: number;
 }
 
 export interface CampusGraph {
@@ -120,6 +163,8 @@ export interface CampusGraph {
   leisureZones: CompiledLeisureZone[];
   entrances: { lon: number; lat: number; x: number; y: number }[];
   outdoorConnectivity: OutdoorConnectivity;
+  outdoorBridging: OutdoorBridgingStats;
+  obstacles: CampusObstacleGeometry;
   options: Required<CampusGraphOptions>;
   dijkstra(sourceId: string, costOf?: (edge: CampusGraphEdge) => number): Map<string, number>;
 }
@@ -577,6 +622,8 @@ function resolveOptions(
     elevatorTravelSecPerFloor: options.elevatorTravelSecPerFloor ?? 5,
     portalDelaySec: options.portalDelaySec ?? 4,
     includeElevators: options.includeElevators ?? true,
+    bridgeMaxDistanceM: options.bridgeMaxDistanceM ?? 35,
+    bridgeTargetSharePct: options.bridgeTargetSharePct ?? 99.5,
   };
 }
 
@@ -1062,6 +1109,222 @@ export function buildCampusGraph(
       outdoorEdgeGeometry.push({ aId, bId, a, b, highway: segment.road.highway });
     }
   }
+
+  // ---------- 合规近邻桥接：修补孤立连通分量（不穿越围墙 / 水体） ----------
+  const coordinates = new Map<string, Vec2>();
+  for (const entry of nodeIndex.all()) {
+    coordinates.set(entry.id, { x: entry.x, y: entry.y });
+  }
+  const totalOutdoorNodes = outdoorNodeIds.size;
+  const computeComponents = (): {
+    compOf: Map<string, number>;
+    compNodes: string[][];
+  } => {
+    const localAdj = new Map<string, string[]>();
+    for (const id of outdoorNodeIds) {
+      localAdj.set(id, []);
+    }
+    for (const edge of outdoorEdges) {
+      localAdj.get(edge.a)?.push(edge.b);
+      localAdj.get(edge.b)?.push(edge.a);
+    }
+    const compOf = new Map<string, number>();
+    const compNodes: string[][] = [];
+    const sortedIds = [...outdoorNodeIds].sort();
+    for (const id of sortedIds) {
+      if (compOf.has(id)) {
+        continue;
+      }
+      const compId = compNodes.length;
+      const members: string[] = [];
+      const stack = [id];
+      compOf.set(id, compId);
+      while (stack.length > 0) {
+        const current = stack.pop() as string;
+        members.push(current);
+        for (const next of localAdj.get(current) ?? []) {
+          if (!compOf.has(next)) {
+            compOf.set(next, compId);
+            stack.push(next);
+          }
+        }
+      }
+      members.sort();
+      compNodes.push(members);
+    }
+    return { compOf, compNodes };
+  };
+  const beforeComponents = computeComponents();
+  const componentsBefore = beforeComponents.compNodes.length;
+
+  const isCompliantBridge = (a: Vec2, b: Vec2): boolean => {
+    if (pointInAnyRing(a, rawWaterRings) || pointInAnyRing(b, rawWaterRings)) {
+      return false;
+    }
+    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    if (pointInAnyRing(mid, rawWaterRings)) {
+      return false;
+    }
+    const minX = Math.min(a.x, b.x) - tol;
+    const maxX = Math.max(a.x, b.x) + tol;
+    const minY = Math.min(a.y, b.y) - tol;
+    const maxY = Math.max(a.y, b.y) + tol;
+    for (const barrier of barrierSegments) {
+      if (maxX < barrier.minX || barrier.maxX < minX || maxY < barrier.minY || barrier.maxY < minY) {
+        continue;
+      }
+      if (properIntersection(a, b, barrier.a, barrier.b)) {
+        return false;
+      }
+    }
+    for (const water of waterSegments) {
+      if (maxX < water.minX || water.maxX < minX || maxY < water.minY || water.maxY < minY) {
+        continue;
+      }
+      if (properIntersection(a, b, water.a, water.b)) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const BRIDGE_RELAX_CEILING_M = 400;
+  const bridgeLimitBase = Math.max(0, opts.bridgeMaxDistanceM);
+  const bridgeLimits: number[] = [bridgeLimitBase];
+  let limitCursor = bridgeLimitBase;
+  while (limitCursor < BRIDGE_RELAX_CEILING_M && bridgeLimits.length < 12) {
+    limitCursor = Math.min(BRIDGE_RELAX_CEILING_M, Math.max(limitCursor + 1, Math.ceil(limitCursor * 1.6)));
+    bridgeLimits.push(limitCursor);
+  }
+  const buildBridgeCandidates = (): {
+    compA: number;
+    compB: number;
+    aId: string;
+    bId: string;
+    lengthM: number;
+  }[] => {
+    const bestByPair = new Map<string, { compA: number; compB: number; aId: string; bId: string; lengthM: number }>();
+    const ids = [...outdoorNodeIds].sort();
+    const maxSearch = BRIDGE_RELAX_CEILING_M;
+    for (let i = 0; i < ids.length; i += 1) {
+      const aId = ids[i];
+      const a = coordinates.get(aId);
+      const ca = beforeComponents.compOf.get(aId);
+      if (!a || ca === undefined) continue;
+      for (let j = i + 1; j < ids.length; j += 1) {
+        const bId = ids[j];
+        const cb = beforeComponents.compOf.get(bId);
+        if (cb === undefined || cb === ca) continue;
+        const b = coordinates.get(bId);
+        if (!b) continue;
+        const dx = b.x - a.x;
+        if (Math.abs(dx) > maxSearch) continue;
+        const dy = b.y - a.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > maxSearch || dist < 0.05) continue;
+        const lo = Math.min(ca, cb);
+        const hi = Math.max(ca, cb);
+        const key = `${lo}|${hi}`;
+        const prev = bestByPair.get(key);
+        if (prev && dist >= prev.lengthM) continue;
+        if (!isCompliantBridge(a, b)) continue;
+        bestByPair.set(
+          key,
+          ca < cb
+            ? { compA: ca, compB: cb, aId, bId, lengthM: dist }
+            : { compA: cb, compB: ca, aId: bId, bId: aId, lengthM: dist },
+        );
+      }
+    }
+    return [...bestByPair.values()].sort(
+      (x, y) =>
+        x.lengthM - y.lengthM ||
+        x.compA - y.compA ||
+        x.compB - y.compB ||
+        x.aId.localeCompare(y.aId) ||
+        x.bId.localeCompare(y.bId),
+    );
+  };
+  const bridgeCandidates = buildBridgeCandidates();
+  const dsuParent = beforeComponents.compNodes.map((_, index) => index);
+  const dsuSize = beforeComponents.compNodes.map((members) => members.length);
+  const dsuFind = (x: number): number => {
+    let root = x;
+    while (dsuParent[root] !== root) root = dsuParent[root];
+    let cursor = x;
+    while (dsuParent[cursor] !== root) {
+      const next = dsuParent[cursor];
+      dsuParent[cursor] = root;
+      cursor = next;
+    }
+    return root;
+  };
+  const mainComponentRoot = (): number => {
+    let bestRoot = 0;
+    let bestSize = -1;
+    for (let i = 0; i < dsuParent.length; i += 1) {
+      if (dsuFind(i) !== i) continue;
+      if (dsuSize[i] > bestSize || (dsuSize[i] === bestSize && i < bestRoot)) {
+        bestSize = dsuSize[i];
+        bestRoot = i;
+      }
+    }
+    return bestRoot;
+  };
+  const bridges: OutdoorBridgeRecord[] = [];
+  const allBridgeEdges: CampusGraphEdge[] = [];
+  const bridgeRelaxedFlags: boolean[] = [];
+  const acceptBridge = (candidate: { aId: string; bId: string; lengthM: number }, relaxed: boolean): void => {
+    const costSec = candidate.lengthM / opts.walkSpeedMps;
+    addBidirectional(edges, adjacency, candidate.aId, candidate.bId, costSec, candidate.lengthM, "connector_footway", "outdoor", true, {
+      highway: "footway",
+    });
+    outdoorEdges.push({ a: candidate.aId, b: candidate.bId, lengthM: candidate.lengthM });
+    outdoorNodeIds.add(candidate.aId);
+    outdoorNodeIds.add(candidate.bId);
+    bridges.push({ src: candidate.aId, dst: candidate.bId, lengthM: candidate.lengthM, relaxed });
+    bridgeRelaxedFlags.push(relaxed);
+    allBridgeEdges.push(
+      ...edges.slice(edges.length - 2),
+    );
+  };
+  const targetSharePct = opts.bridgeTargetSharePct;
+  let longestAccepted = 0;
+  for (const limit of bridgeLimits) {
+    for (const candidate of bridgeCandidates) {
+      if (candidate.lengthM > limit + 1e-9) continue;
+      const rootA = dsuFind(candidate.compA);
+      const rootB = dsuFind(candidate.compB);
+      if (rootA === rootB) continue;
+      const main = mainComponentRoot();
+      // 只合并“至少一端已在主分量”的分量，避免孤立分量之间形成脱离主网的闭环。
+      if (rootA !== main && rootB !== main) continue;
+      if (dsuFind(candidate.compA) === dsuFind(candidate.compB)) continue;
+      dsuParent[rootB] = rootA;
+      dsuSize[rootA] += dsuSize[rootB];
+      longestAccepted = Math.max(longestAccepted, candidate.lengthM);
+      acceptBridge(candidate, candidate.lengthM > bridgeLimitBase + 1e-9);
+    }
+    const share = (Math.max(0, ...dsuSize) / Math.max(1, totalOutdoorNodes)) * 100;
+    if (share >= targetSharePct - 1e-9) break;
+  }
+  void allBridgeEdges;
+  void bridgeRelaxedFlags;
+  const afterComponents = computeComponents();
+  const outdoorBridging: OutdoorBridgingStats = {
+    componentsBefore,
+    componentsAfter: afterComponents.compNodes.length,
+    bridgeCount: bridges.length,
+    bridgeEdgeCount: bridges.length * 2,
+    bridgedComponentCount: Math.max(0, componentsBefore - afterComponents.compNodes.length),
+    maxBridgeLimitM: bridgeLimitBase,
+    maxBridgeLengthM: Number(longestAccepted.toFixed(2)),
+    effectiveMaxBridgeLimitM: bridges.length ? Math.max(bridgeLimitBase, longestAccepted) : bridgeLimitBase,
+    relaxedBridgeCount: bridges.filter((bridge) => bridge.relaxed).length,
+    bridgeLengthTotalM: Number(bridges.reduce((sum, bridge) => sum + bridge.lengthM, 0).toFixed(2)),
+    targetSharePct,
+    bridges: bridges.map((bridge) => ({ ...bridge, lengthM: Number(bridge.lengthM.toFixed(2)) })),
+  };
 
   // 室外节点写入节点表
   for (const entry of nodeIndex.all()) {
@@ -1597,6 +1860,11 @@ export function buildCampusGraph(
     leisureZones,
     entrances: rawEntrances,
     outdoorConnectivity,
+    outdoorBridging,
+    obstacles: {
+      barriers: rawBarriers,
+      waters: rawWaterRings,
+    },
     options: opts,
     dijkstra(sourceId: string, costOf?: (edge: CampusGraphEdge) => number): Map<string, number> {
       return dijkstraCampus(graph, sourceId, costOf);

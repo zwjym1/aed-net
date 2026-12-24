@@ -20,6 +20,8 @@ async function setRouteProgress(page: Page, value: number): Promise<void> {
 test("分级精度：169 栋全保留，三个重点片区可切换且高精度/仅外观标注清晰", async ({ page }) => {
   await page.goto("/#campus");
   await waitCampusReady(page);
+  // 数据与图层侧栏现默认收起，片区切换与片区信息卡需先展开侧栏
+  await page.locator("#campus-data").click();
 
   const canvas = page.locator(".campus-3d-canvas");
   await expect(canvas).toHaveAttribute("data-buildings", "169");
@@ -94,7 +96,8 @@ test("高精度楼与仅外观楼在应急卡上明确区分，高精度楼显�
         continue;
       }
       const point = scene.getBuildingScreenPoint(info.id);
-      if (!point || point.x < 80 || point.x > width * 0.68 || point.y < 120 || point.y > height * 0.85) {
+      // 数据与图层侧栏默认收起，俯视全屏可点击，只需避开四周窄边距
+      if (!point || point.x < 80 || point.x > width - 80 || point.y < 120 || point.y > height - 80) {
         continue;
       }
       const building = scene.graph.buildings.find((item: any) => item.id === info.id);
@@ -119,6 +122,8 @@ test("高精度楼与仅外观楼在应急卡上明确区分，高精度楼显�
 test("三个重点片区的贴地跟跑路线均可用：真实道路、门洞、室内走廊与楼梯", async ({ page }) => {
   await page.goto("/#campus");
   await waitCampusReady(page);
+  // 片区切换按钮在默认收起的“数据与图层”侧栏内，先展开再操作
+  await page.locator("#campus-data").click();
 
   const expected: Record<string, string> = {
     teaching: "实验楼",

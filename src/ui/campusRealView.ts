@@ -1,6 +1,6 @@
 import campusGeoRaw from "../../data/campus_qilu_changqing.geojson?raw";
+import { changqingCampus, campusDistricts as CAMPUS_DISTRICTS } from "../data/changqingCampus";
 import {
-  buildCampusGraph,
   type BuildingCategory,
   type CampusGeoJson,
   type CampusGraph,
@@ -21,7 +21,6 @@ import {
   type Campus3DViewMode,
 } from "../scene/CampusRealScene3D";
 import {
-  CAMPUS_DISTRICTS,
   districtBounds,
   partitionBuildings,
 } from "../kernel/campusDistricts";
@@ -168,7 +167,7 @@ function renderShell(parsed: CampusGeoJson, builtGraph: CampusGraph, realModel: 
         ).join("")}
       </div>
       <span class="crv-fps" id="campus-fps" title="实时渲染帧率">-- FPS</span>
-      <button type="button" id="campus-home" title="一键回到全校 169 栋俯视">回到全校</button>
+      <button type="button" id="campus-home" title="一键回到全校 ${buildings} 栋俯视">回到全校</button>
       <button type="button" id="campus-mode" data-three-only aria-pressed="false" aria-keyshortcuts="T">战术 <kbd>T</kbd></button>
       <button type="button" id="campus-data" aria-expanded="false" aria-controls="campus-panel">数据与图层</button>
     </header>
@@ -184,6 +183,7 @@ function renderShell(parsed: CampusGeoJson, builtGraph: CampusGraph, realModel: 
           </div>
           <select id="campus-detail" data-three-only aria-label="校园近景">
             <option value="">校园近景</option>
+            <option value="people">校园行人</option>
             <option value="gate">南门与校名石（示意）</option>
             <option value="aed">AED 设备柜（方案）</option>
           </select>
@@ -273,7 +273,7 @@ function renderShell(parsed: CampusGeoJson, builtGraph: CampusGraph, realModel: 
               <span class="crv-mc-sub">覆盖 ${mc.traditionalCoveredTrials}/500 · <b id="campus-mc-traditional-rate">${mc.traditionalCoverageRatePct.toFixed(1)}%</b></span>
             </article>
             <article class="crv-mc-card is-robust">
-              <span class="crv-mc-label">鲁棒 · 2 室内 + 2 室外 24h 立柱</span>
+              <span class="crv-mc-label">鲁棒 · ${robust.indoorCount} 室内 + ${robust.outdoorCount} 室外 24h 立柱</span>
               <div class="crv-mc-number"><strong id="campus-mc-robust-missed">${mc.robustMissedTrials}</strong><span>次来不及</span></div>
               <span class="crv-mc-sub">覆盖 ${mc.robustCoveredTrials}/500 · <b id="campus-mc-robust-rate">${mc.robustCoverageRatePct.toFixed(1)}%</b></span>
             </article>
@@ -757,7 +757,7 @@ function bindEvents(): void {
   const detail = hostEl.querySelector<HTMLSelectElement>("#campus-detail")!;
   detail.onchange = () => {
     const kind = detail.value;
-    if (kind !== "gate" && kind !== "aed") return;
+    if (kind !== "gate" && kind !== "aed" && kind !== "people") return;
     setView("oblique");
     scene?.focusFixture(kind);
     detail.value = "";
@@ -855,9 +855,9 @@ function bindEvents(): void {
 
 function init(host: HTMLElement): void {
   hostEl = host;
-  const parsed = JSON.parse(campusGeoRaw) as CampusGeoJson;
+  const { geojson: parsed, graph: campusGraph } = changqingCampus(campusGeoRaw);
   parsedGeo = parsed;
-  graph = buildCampusGraph(parsed);
+  graph = campusGraph;
   model = createCampusRealModel(graph);
   renderShell(parsed, graph, model);
 

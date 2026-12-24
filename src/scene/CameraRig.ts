@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { AedNode } from '../types/aed';
 import type { PresetRuntime } from '../ui/coverageEngine';
 import type { Rescue } from './rescue';
+import { startFlyTo, type FlyToParams, type SmoothCameraFlight } from './schedulingCamera';
 
 export function floorPoint(n: AedNode, base: number) {
   return new THREE.Vector3(n.x, (n.z - base) * 12, n.y);
@@ -35,7 +36,19 @@ export class CameraRig {
   private chase = 0;
   private phase = 0;
 
+  private flight?: SmoothCameraFlight;
+
   constructor(private readonly runtime?: PresetRuntime) {}
+
+  /** 平滑运镜到指定机位与观察目标（不影响 FPV update 的既有行为）。 */
+  flyTo(params: FlyToParams) {
+    this.flight?.cancel();
+    this.flight = startFlyTo(this.camera, null, params);
+  }
+
+  tickFlight(now: number) {
+    if (this.flight && !this.flight.update(now)) this.flight = undefined;
+  }
 
   update(mode: 'chase' | 'fpv', path: Rescue, seconds: number, now: number, aspect: number) {
     const { camera } = this;

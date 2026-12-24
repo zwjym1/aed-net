@@ -11,6 +11,19 @@ import {
   type CampusGraphEdge,
   type FrictionConfig,
 } from "./campusGraph";
+import {
+  campusEdgeToPhysicsInput,
+  campusPhysicsV2Config,
+  getCampusElevationMap,
+  periodIdToTimeSlot,
+} from "./campusPhysicsV2";
+import {
+  deterministicOperationSec,
+  estimateEdgeDurationSec,
+  type PhysicsProfileId,
+  type RescuerPreset,
+  type WeatherCondition,
+} from "./physicsV2";
 
 /**
  * 时空风险加权鲁棒 MCLP（旁路模块）。
@@ -121,6 +134,13 @@ export interface SpatiotemporalOptions {
   maxCurveK?: number;
   weather?: "clear" | "rain_snow";
   morningStairCongestion?: number;
+  /** 物理引擎开关：默认 realistic_v2（physicsV2 + 离线 DEM）；legacy_v1 仅作高级验证抽屉对照口径。 */
+  physicsProfile?: PhysicsProfileId;
+  rescuer?: RescuerPreset;
+  deterministicDelayQuantile?: 0.5 | 0.75;
+  physicsWeather?: WeatherCondition;
+  /** 决策偏好时段：该时段权重上浮（×2.5），其余时段下调（×0.75），用于“优先照顾”方案求解。 */
+  focusPeriod?: PeriodId;
 }
 
 export interface DemandPoint {
@@ -213,6 +233,8 @@ interface SpatiotemporalProblem {
   budgetK: number;
   weather: "clear" | "rain_snow";
   morningStairCongestion: number;
+  physicsProfile: PhysicsProfileId;
+  deterministicDelayQuantile: 0.5 | 0.75;
 }
 
 /** 深夜静默期：教学楼 / 体育馆等室内 AED 因门禁关闭可用率归零，仅室外 24h 立柱可用。 */
@@ -379,6 +401,8 @@ function buildProblem(graph: CampusGraph, options: SpatiotemporalOptions = {}): 
   const budgetK = options.budgetK ?? 4;
   const weather = options.weather ?? "clear";
   const morningStairCongestion = options.morningStairCongestion ?? 1.2;
+  const physicsProfile = options.physicsProfile ?? "realistic_v2";
+  const deterministicDelayQuantile = options.deterministicDelayQuantile ?? 0.5;
   const periods = CAMPUS_PERIODS;
   const demands = buildDemandPoints(graph);
   const candidateById = new Map<string, CampusAedCandidate>();
@@ -411,25 +435,93 @@ function buildProblem(graph: CampusGraph, options: SpatiotemporalOptions = {}): 
     reverseToAnchor: Map<string, number>;
   }
   const distanceCache = new Map<"base" | "morning", Map<string, CandidateDistances>>();
-  for (const variant of variantFrictions) {
-    const cache = new Map<string, CandidateDistances>();
-    const costOf = (edge: CampusGraphEdge): number => campusEdgeCost(edge, variant.friction);
-    for (const candidate of candidates) {
-      const forward = dijkstraCampus(graph, candidate.nodeId, costOf);
-      const reverse = dijkstraCampus(
-        { nodes: graph.nodes, adjacency: reversedAdjacency },
-        candidate.nodeId,
-        costOf,
-      );
-      const forwardToAnchor = new Map<string, number>();
-      const reverseToAnchor = new Map<string, number>();
-      for (const anchorId of anchorIds) {
-        forwardToAnchor.set(anchorId, forward.get(anchorId) ?? Infinity);
-        reverseToAnchor.set(anchorId, reverse.get(anchorId) ?? Infinity);
+  const v2PeriodCache = new Map<PeriodId, Map<string, CandidateDistances>>();
+  if (physicsProfile === "legacy_v1") {
+    for (const variant of variantFrictions) {
+      const cache = new Map<string, CandidateDistances>();
+      // legacy_v1 为升级前对照口径：新补建的合规桥接边不进入 legacy 路网，确保历史数值零漂移。
+      const costOf = (edge: CampusGraphEdge): number =>
+        edge.kind === "connector_footway" ? Infinity : campusEdgeCost(edge, variant.friction);
+      for (const candidate of candidates) {
+        const forward = dijkstraCampus(graph, candidate.nodeId, costOf);
+        const reverse = dijkstraCampus(
+          { nodes: graph.nodes, adjacency: reversedAdjacency },
+          candidate.nodeId,
+          costOf,
+        );
+        const forwardToAnchor = new Map<string, number>();
+        const reverseToAnchor = new Map<string, number>();
+        for (const anchorId of anchorIds) {
+          forwardToAnchor.set(anchorId, forward.get(anchorId) ?? Infinity);
+          reverseToAnchor.set(anchorId, reverse.get(anchorId) ?? Infinity);
+        }
+        cache.set(candidate.nodeId, { forwardToAnchor, reverseToAnchor });
       }
-      cache.set(candidate.nodeId, { forwardToAnchor, reverseToAnchor });
+      distanceCache.set(variant.key, cache);
     }
-    distanceCache.set(variant.key, cache);
+  } else {
+    // physicsV2：按时段构造静态等效边权（Tobler 坡度 + Fruin 拥堵 + 门洞排队 + 锁门），
+    // 去程（受害者→AED，空手）与返程（AED→受害者，负重）分别做 τ-Dijkstra。
+    const elevations = getCampusElevationMap(graph);
+    const buildingsById = new Map(graph.buildings.map((building) => [building.id, building]));
+    for (const period of periods) {
+      const config = campusPhysicsV2Config(periodIdToTimeSlot(period.id), {
+        rescuer: options.rescuer,
+        weather: options.physicsWeather ?? (weather === "clear" ? "clear" : "rain_wet"),
+        deterministicDelayQuantile,
+      });
+      const returnCostOriginal = new Map<CampusGraphEdge, number>();
+      for (const edge of graph.edges) {
+        const input = campusEdgeToPhysicsInput(
+          graph,
+          edge,
+          elevations,
+          buildingsById,
+          config.timeSlot,
+        );
+        returnCostOriginal.set(
+          edge,
+          estimateEdgeDurationSec(input, config, { leg: "return", carry: true }),
+        );
+      }
+      const outboundCostReversed = new Map<CampusGraphEdge, number>();
+      for (const bucket of reversedAdjacency.values()) {
+        for (const edge of bucket) {
+          const input = campusEdgeToPhysicsInput(
+            graph,
+            edge,
+            elevations,
+            buildingsById,
+            config.timeSlot,
+          );
+          outboundCostReversed.set(
+            edge,
+            estimateEdgeDurationSec(input, config, { leg: "outbound", carry: false }),
+          );
+        }
+      }
+      const cache = new Map<string, CandidateDistances>();
+      for (const candidate of candidates) {
+        const forward = dijkstraCampus(
+          graph,
+          candidate.nodeId,
+          (edge) => returnCostOriginal.get(edge) ?? Infinity,
+        );
+        const reverse = dijkstraCampus(
+          { nodes: graph.nodes, adjacency: reversedAdjacency },
+          candidate.nodeId,
+          (edge) => outboundCostReversed.get(edge) ?? Infinity,
+        );
+        const forwardToAnchor = new Map<string, number>();
+        const reverseToAnchor = new Map<string, number>();
+        for (const anchorId of anchorIds) {
+          forwardToAnchor.set(anchorId, forward.get(anchorId) ?? Infinity);
+          reverseToAnchor.set(anchorId, reverse.get(anchorId) ?? Infinity);
+        }
+        cache.set(candidate.nodeId, { forwardToAnchor, reverseToAnchor });
+      }
+      v2PeriodCache.set(period.id, cache);
+    }
   }
 
   const expandedNodes: AedNode[] = [];
@@ -437,11 +529,29 @@ function buildProblem(graph: CampusGraph, options: SpatiotemporalOptions = {}): 
   const matrix: RoundtripMatrix = new Map();
   const candidateIds = candidates.map((c) => c.nodeId);
 
+  const indoorOpTotal =
+    physicsProfile === "realistic_v2"
+      ? deterministicOperationSec("indoor_wall", deterministicDelayQuantile).totalSec
+      : prepSec;
+  const outdoorOpTotal =
+    physicsProfile === "realistic_v2"
+      ? deterministicOperationSec("outdoor_24h", deterministicDelayQuantile).totalSec
+      : prepSec;
+
   for (const period of periods) {
     const useMorningVariant = period.stairCongestionFactor !== 1;
-    const cache = distanceCache.get(useMorningVariant ? "morning" : "base")!;
+    const cache =
+      physicsProfile === "realistic_v2"
+        ? v2PeriodCache.get(period.id)!
+        : distanceCache.get(useMorningVariant ? "morning" : "base")!;
+    const focusFactor =
+      options.focusPeriod === undefined
+        ? 1
+        : period.id === options.focusPeriod
+          ? 2.5
+          : 0.75;
     for (const demand of demands) {
-      const weight = periodDemandWeight(demand, period);
+      const weight = periodDemandWeight(demand, period) * focusFactor;
       if (weight <= 0) {
         continue;
       }
@@ -471,9 +581,15 @@ function buildProblem(graph: CampusGraph, options: SpatiotemporalOptions = {}): 
         const dist = cache.get(candidate.nodeId);
         const forward = dist?.forwardToAnchor.get(demand.anchorNodeId) ?? Infinity;
         const reverse = dist?.reverseToAnchor.get(demand.anchorNodeId) ?? Infinity;
+        const opSec =
+          physicsProfile === "realistic_v2"
+            ? candidate.kind === "outdoor"
+              ? outdoorOpTotal
+              : indoorOpTotal
+            : prepSec;
         const roundtrip =
           Number.isFinite(forward) && Number.isFinite(reverse)
-            ? forward + prepSec + reverse
+            ? forward + opSec + reverse
             : Infinity;
         row.set(candidate.nodeId, roundtrip);
       }
@@ -504,6 +620,8 @@ function buildProblem(graph: CampusGraph, options: SpatiotemporalOptions = {}): 
     budgetK,
     weather,
     morningStairCongestion,
+    physicsProfile,
+    deterministicDelayQuantile,
   };
 }
 

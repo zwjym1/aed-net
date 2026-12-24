@@ -1,8 +1,10 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { applySchedulingOrbitPolicy, startFlyTo, type FlyToParams, type SmoothCameraFlight } from "./schedulingCamera";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { campusGate, cabinets, entrance } from "../render/CampusFixtures";
 import { CampusEnvironment } from "../render/CampusEnvironment";
+import { DispatchLayer, type Barrier } from "../render/DispatchLayer";
 import { CampusFacadeFactory, type BuildingVisualMeta } from "../render/materials/CampusFacadeFactory";
 import type { BuildingCategory, CampusGeoJson, CampusGraph, CampusGraphNode } from "../kernel/campusGraph";
 import {
@@ -12,8 +14,8 @@ import {
   type CampusRealModel,
   type CampusRouteScenario,
 } from "../kernel/campusRealModel";
+import { campusDistricts as CAMPUS_DISTRICTS, campusBounds } from "../data/changqingCampus";
 import {
-  CAMPUS_DISTRICTS,
   buildBuildingDetailMeta,
   computeDetailedDoor,
   districtById,
@@ -23,6 +25,7 @@ import {
   type DetailedDoorPoint,
 } from "../kernel/campusDistricts";
 import type { PeriodId } from "../kernel/spatiotemporalMclp";
+import { buildCampusTerrain, type CampusTerrain } from "../kernel/campusTerrain";
 import { appendDetailedBuilding, createBucketBuffers, type ScenePoint } from "./DetailedCampusBuilder";
 
 export type Campus3DViewMode = "top" | "oblique" | "ground";
@@ -44,6 +47,7 @@ interface BuildingInfo {
   category: BuildingCategory;
   levels: number;
   height: number;
+  baseY: number;
   roofY: number;
   ringXZ: SceneXZ[];
   centerX: number;
@@ -170,9 +174,12 @@ export class CampusRealScene3D {
   private readonly centerX: number;
   private readonly centerY: number;
   private readonly cosLat: number;
+  private readonly terrain: CampusTerrain;
   private readonly factory = new CampusFacadeFactory();
   private readonly buildingMeshes = this.factory.picks;
   private readonly environment: CampusEnvironment;
+  private readonly dispatch: DispatchLayer;
+  private readonly indoorMaterial = new THREE.MeshBasicMaterial({ color: 0x10b981, toneMapped: false, fog: false });
   private readonly danger: THREE.InstancedMesh<THREE.CylinderGeometry, THREE.MeshBasicMaterial>;
   private heroId = "";
   private exploded = false;
@@ -287,6 +294,7 @@ export class CampusRealScene3D {
     const bounds = this.computeWorldBounds(geojson);
     this.centerX = (bounds.minX + bounds.maxX) / 2;
     this.centerY = (bounds.minY + bounds.maxY) / 2;
+    this.terrain = buildCampusTerrain(this.graph, (x, y) => this.toScene(x, y));
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: false,
@@ -304,11 +312,8 @@ export class CampusRealScene3D {
     this.qualityStart = performance.now();
     this.camera = new THREE.PerspectiveCamera(45, 1, 50, 12000);
     this.controls = new OrbitControls(this.camera, this.canvas);
-    this.controls.enableDamping = true;
-    this.controls.dampingFactor = 0.08;
-    this.controls.minDistance = 25;
-    this.controls.maxDistance = 6500;
-    this.controls.maxPolarAngle = Math.PI * 0.492;
+    // 调度安全区间：极角 25°~78°、阻尼与缩放/距离上下限防穿地。
+    applySchedulingOrbitPolicy(this.controls);
     this.controls.enablePan = true;
 
     this.labelLayer = document.createElement("div");
@@ -340,6 +345,7 @@ export class CampusRealScene3D {
       },
       metas.map((m) => m.footprint),
       Math.hypot(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY) / 2,
+      this.terrain.sampler,
     );
     this.scene.add(this.factory.build(metas), this.danger);
     this.buildNamePlates();
@@ -347,14 +353,11 @@ export class CampusRealScene3D {
     this.buildDistrictOverlay();
     this.buildHeatMeshes();
     this.buildCandidates();
-    for (const [title, lon, lat] of [
-      ["长清校区", 116.8054, 36.558],
-      ["商业与创新园区", 116.81255, 36.5572],
-    ] as const) {
-      const point = this.projectLonLat(lon, lat);
+    {
+      const point = this.projectLonLat(116.8054, 36.558);
       const { x, z } = this.toScene(point.x, point.y);
       const el = document.createElement("span");
-      el.textContent = title;
+      el.textContent = "长清校区";
       el.className = "campus-3d-label campus-place";
       this.labelLayer.append(el);
       this.labels.push({ el, world: new THREE.Vector3(x, 36, z) });
@@ -372,7 +375,23 @@ export class CampusRealScene3D {
       this.labelLayer.append(el);
       this.labels.push({ el, world: new THREE.Vector3(info.centerX, info.roofY + 3, info.centerZ) });
     }
-    this.buildRoute();
+    const barriers: Barrier[] = [];
+    for (const { properties, geometry } of geojson.features) {
+      const water = properties.natural === "water";
+      if (!water && !properties.barrier) continue;
+      for (const line of [...lineCoords(geometry), ...outerRings(geometry)]) {
+        barriers.push({ kind: water ? "水域" : "围墙", points: line.map(([lon, lat]) => {
+          const p = this.projectLonLat(lon, lat);
+          return this.toScene(p.x, p.y);
+        }) });
+      }
+    }
+    this.renderer.info.autoReset = false;
+    this.dispatch = new DispatchLayer(this.host, this.graph, this.model.analysis.robustPlan.selectedNodeIds,
+      (x, y) => this.toScene(x, y), (x, z) => this.groundY(x, z), node => this.floorYFromNode(node), id => {
+        const door = this.buildingInfos.get(id)?.door;
+        return door ? this.toScene(door.x, door.y) : undefined;
+      }, barriers);
     this.scene.add(this.highlightGroup);
     this.scene.add(this.routeGroup);
     this.scene.add(this.districtOverlayGroup);
@@ -402,6 +421,10 @@ export class CampusRealScene3D {
 
   private toScene(x: number, y: number): SceneXZ {
     return { x: x - this.centerX, z: -(y - this.centerY) };
+  }
+
+  private groundY(x: number, z: number): number {
+    return BASE_Y + this.terrain.sampler(x, z);
   }
 
   private computeWorldBounds(geojson: CampusGeoJson): {
@@ -515,7 +538,7 @@ export class CampusRealScene3D {
       const cx = door.x + ox * 0.09,
         cz = door.z + oz * 0.09;
       const half = 1.62;
-      const y0 = BASE_Y + 3.02,
+      const y0 = info.baseY + 3.02,
         y1 = y0 + 0.5;
       const v1 = 1 - cell / targets.length,
         v0 = 1 - (cell + 1) / targets.length;
@@ -566,7 +589,9 @@ export class CampusRealScene3D {
       const floorHeightM = detail?.floorHeightM ?? (building.category === "dormitory" ? 3.1 : 3.6);
       const levels = building.levels;
       const height = levels * floorHeightM * VERTICAL_SCALE;
-      const roofY = BASE_Y + height;
+      const baseElevation = this.terrain.buildingBaseRel(building.id);
+      const baseY = BASE_Y + baseElevation;
+      const roofY = baseY + height;
       const detailDoor: DetailedDoorPoint | null = detail ? computeDetailedDoor(this.graph, building) : null;
       const door: (CampusDoorPoint & { source?: string }) | null = detail
         ? detailDoor
@@ -577,6 +602,7 @@ export class CampusRealScene3D {
         category: building.category,
         levels,
         height,
+        baseY,
         roofY,
         ringXZ,
         centerX: center.x,
@@ -595,9 +621,11 @@ export class CampusRealScene3D {
         levels,
         floorHeight: floorHeightM,
         isHero: building.id === this.heroId,
-        isLandmark: landmarks.has(building.id),
+        isLandmark: !!detail || landmarks.has(building.id),
+        foundationDepth: Math.max(2.5, ...ringXZ.map(({ x, z }) => baseY - this.terrain.sampler(x, z) + 1)),
         door: entry ? [entry.x, entry.z] : undefined,
-        hasNightGateLock: this.model.cardsByPeriod.night.get(building.id)?.nightLocked,
+        hasNightGateLock: building.category === 'teaching' || building.category === 'sports' || this.model.cardsByPeriod.night.get(building.id)?.nightLocked,
+        baseElevation,
         facadeTheme: stadium
           ? "stadium_arc"
           : building.category === "dormitory"
@@ -643,7 +671,7 @@ export class CampusRealScene3D {
             door: detailDoor,
             doorEdgeIndex: -1,
             doorT: 0,
-            baseY: BASE_Y,
+            baseY: info.baseY,
             axisA: this.toScene(nodeA.x, nodeA.y),
             axisB: this.toScene(nodeB.x, nodeB.y),
             axisMid: this.toScene(nodeMid.x, nodeMid.y),
@@ -719,6 +747,11 @@ export class CampusRealScene3D {
         : new THREE.Vector3(cx, distance * 0.58, cz + distance * 0.58),
     };
     this.viewMode = this.plan ? "top" : "oblique";
+    if (!this.plan && this.activeDistrict === "all") {
+      const frame = this.campusFrame("oblique");
+      this.controls.target.copy(frame.target);
+      this.dive.to.copy(frame.position);
+    }
     this.host.dataset.viewMode = this.viewMode;
   }
 
@@ -734,7 +767,7 @@ export class CampusRealScene3D {
           this.projectLonLat(bbox.minLon, bbox.maxLat),
         ].map((point) => {
           const scene = this.toScene(point.x, point.y);
-          return new THREE.Vector3(scene.x, 0.52, scene.z);
+          return new THREE.Vector3(scene.x, this.terrain.sampler(scene.x, scene.z) + 0.52, scene.z);
         });
         const geometry = new THREE.BufferGeometry().setFromPoints(corners);
         const line = new THREE.LineLoop(
@@ -777,7 +810,6 @@ export class CampusRealScene3D {
         const scene = this.toScene(world.x, world.y);
         const radius = 85 + 240 * Math.sqrt(Math.max(0, Math.min(1, point.normalized)));
         const color = heatColor(point.normalized);
-        const y = 0.19;
         const corners: [number, number, number, number][] = [
           [scene.x - radius, scene.z - radius, 0, 0],
           [scene.x + radius, scene.z - radius, 1, 0],
@@ -787,7 +819,7 @@ export class CampusRealScene3D {
           [scene.x - radius, scene.z + radius, 0, 1],
         ];
         for (const [x, z, u, v] of corners) {
-          positions.push(x, y, z);
+          positions.push(x, this.terrain.sampler(x, z) + 0.19, z);
           colors.push(color.r, color.g, color.b);
           uvs.push(u, v);
         }
@@ -834,7 +866,16 @@ export class CampusRealScene3D {
   private readonly gate = new THREE.Vector3();
   private cabinet?: THREE.Vector3;
 
-  focusFixture(kind: "gate" | "aed"): void {
+  focusFixture(kind: "gate" | "aed" | "people"): void {
+    if (kind === "people") {
+      const { eye, target } = this.dispatch.pedestrianView;
+      this.controls.minDistance = 1;
+      this.controls.target.copy(target);
+      this.camera.position.copy(eye);
+      this.controls.update();
+      this.sceneDirty = true;
+      return;
+    }
     const target = kind === "gate" ? this.gate : this.cabinet;
     if (!target) return;
     this.controls.minDistance = 1;
@@ -850,7 +891,7 @@ export class CampusRealScene3D {
   private buildCandidates(): void {
     const p = this.projectLonLat(...entrance);
     const gate = this.toScene(p.x, p.y);
-    this.gate.set(gate.x, 0, gate.z);
+    this.gate.set(gate.x, this.terrain.sampler(gate.x, gate.z), gate.z);
     this.scene.add(campusGate(this.gate), this.markers);
     const positions: THREE.Vector3[] = [];
     const indoorCandidates = this.graph.candidates.filter((c) => c.kind === "indoor");
@@ -859,8 +900,7 @@ export class CampusRealScene3D {
     if (indoorCandidates.length > 0) {
       const geometry = new THREE.OctahedronGeometry(6, 0);
       geometry.scale(1, 1.5, 1);
-      const material = new THREE.MeshBasicMaterial({ color: 0x10b981, toneMapped: false, fog: false });
-      const mesh = new THREE.InstancedMesh(geometry, material, indoorCandidates.length);
+      const mesh = new THREE.InstancedMesh(geometry, this.indoorMaterial, indoorCandidates.length);
       const matrix = new THREE.Matrix4();
       indoorCandidates.forEach((candidate, index) => {
         const node = this.graph.nodes.get(candidate.nodeId);
@@ -892,9 +932,10 @@ export class CampusRealScene3D {
           return;
         }
         const scene = this.toScene(node.x, node.y);
-        matrix.makeTranslation(scene.x, BASE_Y + 6.5, scene.z);
+        const ground = this.groundY(scene.x, scene.z);
+        matrix.makeTranslation(scene.x, ground + 6.5, scene.z);
         pillars.setMatrixAt(index, matrix);
-        matrix.makeTranslation(scene.x, BASE_Y + 15, scene.z);
+        matrix.makeTranslation(scene.x, ground + 15, scene.z);
         caps.setMatrixAt(index, matrix);
       });
       pillars.instanceMatrix.needsUpdate = true;
@@ -915,7 +956,10 @@ export class CampusRealScene3D {
       }
       const scene = this.toScene(node.x, node.y);
       const info = candidate.buildingId ? this.buildingInfos.get(candidate.buildingId) : undefined;
-      const y = candidate.kind === "indoor" ? (info?.roofY ?? 18) + 6 : BASE_Y + 15;
+      const y =
+        candidate.kind === "indoor"
+          ? (info?.roofY ?? 18) + 6
+          : this.groundY(scene.x, scene.z) + 15;
       const ring = new THREE.Mesh(
         new THREE.TorusGeometry(7, 1.0, 8, 28),
         new THREE.MeshBasicMaterial({
@@ -929,6 +973,7 @@ export class CampusRealScene3D {
       ring.rotation.x = Math.PI / 2;
       ring.position.set(scene.x, y, scene.z);
       ring.renderOrder = 9;
+      ring.userData.indoor = candidate.kind === "indoor";
       this.markers.add(ring);
       const base =
         candidate.kind === "outdoor"
@@ -953,10 +998,11 @@ export class CampusRealScene3D {
     if (node.buildingId && node.floor) {
       const meta = this.buildingInfos.get(node.buildingId);
       if (meta) {
-        return BASE_Y + (node.floor - 1) * meta.floorHeightM;
+        return meta.baseY + (node.floor - 1) * meta.floorHeightM;
       }
     }
-    return BASE_Y + node.z * VERTICAL_SCALE;
+    const scene = this.toScene(node.x, node.y);
+    return this.groundY(scene.x, scene.z) + node.z * VERTICAL_SCALE;
   }
 
   private clearRouteGroup(): void {
@@ -1034,7 +1080,7 @@ export class CampusRealScene3D {
         const info = buildingId ? this.buildingInfos.get(buildingId) : undefined;
         if (info?.door) {
           const doorScene = this.toScene(info.door.x, info.door.y);
-          this.pushRoutePoint(points, indoor, doorScene.x, BASE_Y + 0.14, doorScene.z, true);
+          this.pushRoutePoint(points, indoor, doorScene.x, info.baseY + 0.14, doorScene.z, true);
         }
       }
       if (edge.kind.startsWith("stair") && src.buildingId && dst.buildingId) {
@@ -1076,11 +1122,12 @@ export class CampusRealScene3D {
     const district = this.activeDistrict;
     const primary =
       district === "all"
-        ? buildCampusRouteScenario(this.graph, this.model)
+        ? buildCampusRouteScenario(this.graph, this.model, this.activePeriod === "evening" ? { targetBuildingNames: ["建筑 18"] } : {})
         : buildCampusRouteScenario(this.graph, this.model, {
             targetBuildingNames: districtById(district).targetBuildingNames,
           });
     const scenario = primary ?? buildCampusRouteScenario(this.graph, this.model);
+    this.dispatch.setRoute(scenario);
     this.routeScenario = scenario;
     this.routeProgress = 0;
     if (!scenario) {
@@ -1239,7 +1286,7 @@ export class CampusRealScene3D {
       return;
     }
     const points: THREE.Vector3[] = [];
-    const y0 = BASE_Y + 0.3;
+    const y0 = info.baseY + 0.3;
     const y1 = info.roofY + 0.5;
     for (let i = 0; i < info.ringXZ.length; i += 1) {
       const a = info.ringXZ[i];
@@ -1439,7 +1486,7 @@ export class CampusRealScene3D {
         const info = this.buildingInfos.get(node.buildingId);
         if (!info || dist >= nearest) continue;
         nearest = dist;
-        const level = (current.point.y - BASE_Y - 0.14) / info.floorHeightM + 1;
+        const level = (current.point.y - info.baseY - 0.14) / info.floorHeightM + 1;
         const floor = THREE.MathUtils.clamp(Math.round(level), 1, info.levels);
         const climbing = Math.abs(current.direction.y) > 0.1 && info.levels > 1;
         const lower = THREE.MathUtils.clamp(Math.floor(level + 0.0001), 1, info.levels - 1);
@@ -1626,9 +1673,8 @@ export class CampusRealScene3D {
       minZ = Math.min(corners[0].z, corners[1].z);
       maxZ = Math.max(corners[0].z, corners[1].z);
     } else {
-      // 主校区取景范围，不作为产权边界或分析筛选条件。
-      const sw = this.projectLonLat(116.7986, 36.5521);
-      const ne = this.projectLonLat(116.8109, 36.5658);
+      const sw = this.projectLonLat(campusBounds.minLon, campusBounds.minLat);
+      const ne = this.projectLonLat(campusBounds.maxLon, campusBounds.maxLat);
       ({ x: minX, z: maxZ } = this.toScene(sw.x, sw.y));
       ({ x: maxX, z: minZ } = this.toScene(ne.x, ne.y));
     }
@@ -1646,23 +1692,52 @@ export class CampusRealScene3D {
     };
   }
 
+  private campusFrame(mode: "top" | "oblique") {
+    const aspect = this.camera.aspect;
+    const pitch = THREE.MathUtils.degToRad(mode === "top" ? 86 : 45);
+    const yaw = aspect < 1 ? 0 : THREE.MathUtils.degToRad(mode === "top" ? -90 : -87);
+    const back = new THREE.Vector3().setFromSphericalCoords(1, Math.PI / 2 - pitch, yaw);
+    const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+    const up = back.clone().cross(right);
+    const tan = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+    const fx = tan * aspect * .91;
+    const fy = tan * (1 - Math.min(.44, 188 / this.host.clientHeight));
+    // 对每个校界点解 |x - cx| <= fx * (distance - depth)，纵向同理。
+    let l = -Infinity, r = -Infinity, t = -Infinity, b = -Infinity;
+    for (const p of this.environment.boundaryProfile) {
+      const x = p.dot(right) / fx, y = p.dot(up) / fy, depth = p.dot(back);
+      l = Math.max(l, depth - x);
+      r = Math.max(r, depth + x);
+      t = Math.max(t, depth + y);
+      b = Math.max(b, depth - y);
+    }
+    const distance = Math.max(l + r, t + b) / 2;
+    const target = right.multiplyScalar(fx * (r - l) / 2).addScaledVector(up, fy * (t - b) / 2);
+    const position = target.clone().addScaledVector(back, distance);
+    target.addScaledVector(back, -target.y / back.y);
+    this.controls.maxDistance = Math.max(6500, position.distanceTo(target) + 10);
+    return { position, target };
+  }
+
   private focusDistrictCamera(mode: "top" | "oblique"): void {
     this.camera.fov = 45;
     this.camera.near = 12;
     this.camera.far = 12000;
     this.camera.up.set(0, 1, 0);
     this.camera.updateProjectionMatrix();
+    if (this.activeDistrict === "all") {
+      const { position, target } = this.campusFrame(mode);
+      this.camera.position.copy(position);
+      this.controls.target.copy(target);
+      this.controls.update();
+      return;
+    }
     const { distance, cx, cz } = this.fitMetrics();
     if (mode === "top") {
       this.camera.position.set(cx, distance, cz + distance * 0.08);
     } else {
-      const obliqueDistance = distance * (this.activeDistrict === "all" ? 0.74 : 0.68) * Math.SQRT1_2;
-      const angle = this.activeDistrict === "all" ? -0.48 : 0;
-      this.camera.position.set(
-        cx + Math.sin(angle) * obliqueDistance,
-        obliqueDistance,
-        cz + Math.cos(angle) * obliqueDistance,
-      );
+      const obliqueDistance = distance * 0.68 * Math.SQRT1_2;
+      this.camera.position.set(cx, obliqueDistance, cz + obliqueDistance);
     }
     this.controls.target.set(cx, 0, cz);
     this.controls.update();
@@ -1673,20 +1748,38 @@ export class CampusRealScene3D {
     const height = Math.max(1, this.host.clientHeight);
     this.sceneDirty = true;
     this.renderer.setSize(width, height, false);
+    const refit = this.activeDistrict === "all" && this.camera.aspect !== width / height &&
+      this.controls.getDistance() > 900 && !this.dive && !this.exploded;
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     if (this.viewMode === "ground") {
       this.updateGroundCamera();
+    } else if (refit) {
+      this.focusDistrictCamera(this.viewMode);
     } else {
       this.controls.update();
       this.updateLabels();
     }
   }
 
+  private flight?: SmoothCameraFlight;
+
+  /** 调度视角平滑运镜：flyTo({ target, position, durationMs })。 */
+  flyTo(params: FlyToParams): void {
+    this.dive = undefined;
+    this.flight?.cancel();
+    this.flight = startFlyTo(this.camera, this.controls.target, params);
+  }
+
   private render(now: number): void {
     if (this.disposed) {
       return;
     }
+    if (this.flight) {
+      if (!this.flight.update(now)) this.flight = undefined;
+      this.controls.update();
+    }
+    this.renderer.info.reset();
     const dt = Math.min(0.1, Math.max(0, (now - this.lastTime) / 1000));
     this.lastTime = now;
 
@@ -1708,12 +1801,8 @@ export class CampusRealScene3D {
       if (t === 1) this.dive = undefined;
     }
     if (this.viewMode !== "ground") {
-      this.camera.near = Math.max(0.2, this.camera.position.y * 0.25);
+      this.camera.near = Math.max(0.2, Math.min(this.controls.getDistance(), this.camera.position.y) * 0.25);
       this.camera.updateProjectionMatrix();
-    }
-    if (this.viewMode === "ground") {
-      this.factory.updateCloseView(this.camera, !this.routePaused);
-      this.environment.setStreetView(this.camera, !this.routePaused);
     }
     this.markers.visible = this.camera.position.y > 35 && this.viewMode !== "ground";
     this.labelLayer.style.display = this.markers.visible ? "" : "none";
@@ -1723,7 +1812,7 @@ export class CampusRealScene3D {
     if (this.sceneDirty || !this.cachedCamera.equals(this.camera.matrixWorld)) this.alternateReady = false;
     const settled = mix === 0 || mix === 1;
     const cache =
-      (this.viewMode !== "ground" || this.routePaused) && !this.dive && (settled || this.alternateReady);
+      !this.dive && (settled || this.alternateReady);
     const refresh =
       !cache ||
       this.sceneDirty ||
@@ -1747,8 +1836,6 @@ export class CampusRealScene3D {
         this.renderer.copyFramebufferToTexture(this.overview);
         this.cachedCamera.copy(this.camera.matrixWorld);
       }
-      this.host.dataset.drawCalls = String(this.renderer.info.render.calls + Number(cache));
-      this.host.dataset.triangles = String(this.renderer.info.render.triangles);
       this.sceneDirty = !cache;
     }
     if (cache) {
@@ -1757,7 +1844,7 @@ export class CampusRealScene3D {
         this.applyMix(1 - mix);
         this.renderer.render(this.scene, this.camera);
         this.renderer.copyFramebufferToTexture(this.alternate);
-        this.host.dataset.alternateCalls = String(this.renderer.info.render.calls + 1);
+        this.host.dataset.alternateCalls = String(this.renderer.info.render.calls);
         this.environment.setVisualMode(mix ? "tactical" : "realistic", true);
         this.applyMix(mix);
         this.alternateReady = true;
@@ -1773,6 +1860,9 @@ export class CampusRealScene3D {
       this.screen.frustumCulled = false;
       this.renderer.render(this.screen, this.camera);
     }
+    this.dispatch.render(this.renderer, this.camera, now, this.viewMode === "ground", this.routeProgress);
+    this.host.dataset.drawCalls = String(this.renderer.info.render.calls);
+    this.host.dataset.triangles = String(this.renderer.info.render.triangles);
     if (!this.host.dataset.firstFrameMs) {
       this.host.dataset.firstFrameMs = performance.now().toFixed(1);
       requestAnimationFrame(() => {
@@ -1843,7 +1933,14 @@ export class CampusRealScene3D {
 
   setPeriod(periodId: PeriodId): void {
     this.sceneDirty = true;
+    const night = periodId === "night";
+    if (night || this.activePeriod === "night") this.setVisualMode(night ? "tactical" : "realistic");
     this.activePeriod = periodId;
+    this.indoorMaterial.color.setHex(night ? 0x77808c : 0x10b981);
+    for (const marker of this.markers.children) if (marker.userData.indoor) marker.visible = !night;
+    this.dispatch.setPeriod(periodId);
+    this.buildRoute();
+    if (this.viewMode === "ground") this.updateGroundCamera();
     let count = 0;
     const matrix = new THREE.Matrix4();
     for (const card of this.model.cardsByPeriod[periodId].values()) {
@@ -1996,6 +2093,7 @@ export class CampusRealScene3D {
     this.renderer.setAnimationLoop(null);
     this.observer.disconnect();
     this.controls.dispose();
+    this.dispatch.dispose();
     this.scene.traverse((object) => {
       if (object instanceof THREE.Mesh || object instanceof THREE.LineSegments) {
         object.geometry.dispose();

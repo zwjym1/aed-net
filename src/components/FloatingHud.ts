@@ -26,7 +26,7 @@ export function floatingHud(presets:AedPreset[]){
     <nav class="tools glass" aria-label="场景工具">
       <div class="seg" role="group" aria-label="渲染风格"><button id="realistic" title="切换风格 (T)">实景黄昏</button><button id="tactical" title="切换风格 (T)">战术全息</button></div>
       <div class="seg" role="group" aria-label="镜头视角"><button id="god" title="全景 (1)">全景</button><button id="chase" title="第三人称 (2)">第三人称</button><button id="fpv" title="第一人称 (3)">第一人称</button></div>
-      <button id="layers" title="爆炸分层 (E)">${icon('layers')}爆炸分层</button><button id="xray">${icon('scan')}X-Ray</button><button id="campus-full" title="返回全校 169 栋 3D 实景">全校 169 栋</button><button id="campus-risk" data-campus-risk-open title="真实校园路网 × 时空风险 MCLP">真实路网×时空风险</button><button id="sound" aria-label="关闭音效">${icon('audio')}</button></nav>
+      <button id="layers" title="爆炸分层 (E)">${icon('layers')}爆炸分层</button><button id="xray">${icon('scan')}X-Ray</button><button id="campus-full" title="返回长清校区 3D 实景">全校 3D 实景</button><button id="campus-risk" data-campus-risk-open title="真实校园路网 × 时空风险 MCLP">真实路网×时空风险</button><button id="sound" aria-label="关闭音效">${icon('audio')}</button></nav>
     <div class="legend glass"><span>≤ 180s</span><span>180–240s</span><span>超时 / 不可达</span></div>
     <aside id="drawer"></aside>
     <footer class="island">

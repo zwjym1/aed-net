@@ -1,5 +1,6 @@
 import * as T from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { applySchedulingOrbitPolicy, isSchedulingFpvEnabled, setSchedulingFpvEnabled, startFlyTo, type FlyToParams, type SmoothCameraFlight } from './schedulingCamera';
 import type { AedNode, AedPreset } from '../types/aed';
 import type { PlanEvaluation, PresetRuntime } from '../ui/coverageEngine';
 import { humanNodeLabel } from '../ui/humanLabels';
@@ -58,7 +59,15 @@ export class CampusScene3D {
   private lastFrame=0;
   private distance:HTMLElement;
   private vignette:HTMLElement;
-  mode:ViewMode='god';
+  private _mode:ViewMode='god';
+  get mode(){return this._mode}
+  set mode(value:ViewMode){
+    // FPV 默认关闭：保留旧第一人称底层类与分支代码，仅阻止进入 fpv 模式。
+    this._mode = value==='fpv' && !isSchedulingFpvEnabled() ? 'chase' : value;
+  }
+  private flight?:SmoothCameraFlight;
+  /** 开启/关闭 FPV 入口（默认关闭，配置开关集中管理）。 */
+  setFpvEnabled(enabled:boolean){setSchedulingFpvEnabled(enabled)}
   private controls = new OrbitControls(this.camera,this.renderer.domElement);
   private model!: ProceduralBuilding;
   private runtime!: PresetRuntime;
@@ -103,8 +112,8 @@ export class CampusScene3D {
     this.distance.style.cssText='position:absolute;left:50%;top:16%;transform:translateX(-50%);font:bold 16px system-ui;color:white;background:#09111ed9;padding:8px 18px;border-radius:24px;pointer-events:none';
     this.vignette.style.cssText='position:absolute;inset:0;pointer-events:none;background:radial-gradient(ellipse,transparent 48%,#ea4011 105%)';
     this.ball.renderOrder=55;this.halo.renderOrder=54;
-    controls.enableDamping=true;controls.maxPolarAngle=Math.PI*.49;controls.minZoom=.65;controls.maxZoom=6;
-    controls.addEventListener('start',()=>{this.fly=undefined;this.onDrag()});
+    applySchedulingOrbitPolicy(controls);
+    controls.addEventListener('start',()=>{this.fly=undefined;this.flight?.cancel();this.flight=undefined;this.onDrag()});
     const canvas=renderer.domElement;
     canvas.onpointerdown=e=>{this.press=new T.Vector2(e.clientX,e.clientY)};
     canvas.onpointermove=e=>{this.pointer=e.buttons?undefined:new T.Vector2(e.clientX,e.clientY)};
@@ -121,6 +130,12 @@ export class CampusScene3D {
   private resize(){
     const w=this.host.clientWidth,h=this.host.clientHeight;
     this.renderer.setSize(w,h);Object.assign(this.camera,{left:-w/2,right:w/2,top:h/2,bottom:-h/2});this.camera.updateProjectionMatrix();
+  }
+  /** 调度视角平滑运镜：flyTo({ target, position, durationMs })。 */
+  flyTo(params:FlyToParams){
+    this.fly=undefined;
+    this.flight?.cancel();
+    this.flight=startFlyTo(this.camera,this.controls.target,params);
   }
   private tag(cls:string){const el=document.createElement('div');el.className=cls;el.hidden=true;this.host.append(el);return el}
   private project(el:HTMLElement,v:T.Vector3){
@@ -274,7 +289,9 @@ export class CampusScene3D {
     const flat=T.MathUtils.lerp(this.tilt.from,this.tilt.to,ease(clamp((now-this.tilt.start)/1100)));
     if(f!==this.factor||flat!==this.flat)this.renderer.shadowMap.needsUpdate=true;
     this.factor=f;this.flat=flat;
-    this.fly?.(now);this.controls.update();this.camera.updateMatrixWorld();
+    this.fly?.(now);
+    if(this.flight&&!this.flight.update(now))this.flight=undefined;
+    this.controls.update();this.camera.updateMatrixWorld();
     const active=this.follow(now);
     const mix=this.theme.update(now,active.position);
     this.campus?.update(mix);

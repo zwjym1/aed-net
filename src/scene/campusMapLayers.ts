@@ -4,8 +4,8 @@ import type {
   CampusGeoJson,
   CampusGraph,
 } from "../kernel/campusGraph";
+import { campusDistricts as CAMPUS_DISTRICTS } from "../data/changqingCampus";
 import {
-  CAMPUS_DISTRICTS,
   buildBuildingDetailMeta,
   defaultFloorHeightM,
   partitionBuildings,
@@ -93,7 +93,7 @@ export interface CampusMapFeaturesOptions {
 
 /**
  * 生成 MapLibre 用的 FeatureCollection：
- * - 169 栋建筑：真实 OSM 轮廓 + 内核的真实层数 × 层高（米）
+ * - 校内建筑：真实 OSM 轮廓 + 内核的真实层数 × 层高（米）
  * - 道路 / 水面 / 绿地：来自同一份 OSM GeoJSON，仅作底图叠加
  */
 export function buildCampusMapFeatures(

@@ -23,8 +23,20 @@ import {
   type DemandPoint,
   type PeriodId,
   type SpatiotemporalAnalysis,
+  type SpatiotemporalOptions,
   type TimePeriod,
 } from "./spatiotemporalMclp";
+import {
+  campusEdgeToPhysicsInput,
+  campusPhysicsV2Config,
+  getCampusElevationMap,
+  periodIdToTimeSlot,
+} from "./campusPhysicsV2";
+import {
+  deterministicOperationSec,
+  estimateEdgeDurationSec,
+  type PhysicsProfileId,
+} from "./physicsV2";
 
 /**
  * 真实校园实景视图的数据旁路：
@@ -110,6 +122,7 @@ export interface CampusBuildingEmergencyCard {
 
 export interface CampusRealModel {
   graph: CampusGraph;
+  physicsProfile: PhysicsProfileId;
   analysis: SpatiotemporalAnalysis;
   monteCarlo: CampusMonteCarloResult;
   heatByPeriod: Record<PeriodId, CampusPeriodHeatPoint[]>;
@@ -236,6 +249,7 @@ function pickNearestCandidate(
   anchorNodeId: string,
   prepSec: number,
   availabilityPeriod?: PeriodId,
+  opSecFor: (candidate: CampusAedCandidate) => number = () => prepSec,
 ): { candidate: CampusAedCandidate; roundtripSec: number } | null {
   let best: { candidate: CampusAedCandidate; roundtripSec: number } | null = null;
   for (const id of candidateIds) {
@@ -249,7 +263,7 @@ function pickNearestCandidate(
     const roundtripSec = roundtripForCandidate(
       distances.get(id),
       anchorNodeId,
-      prepSec,
+      opSecFor(candidate),
     );
     if (!best || roundtripSec < best.roundtripSec) {
       best = { candidate, roundtripSec };
@@ -276,7 +290,8 @@ function buildMonteCarlo(
   graph: CampusGraph,
   analysis: SpatiotemporalAnalysis,
   demands: DemandPoint[],
-  variantCache: Map<VariantKey, Map<string, CandidateDistances>>,
+  periodCache: Map<PeriodId, Map<string, CandidateDistances>>,
+  opSecFor: (candidate: CampusAedCandidate) => number,
 ): CampusMonteCarloResult {
   const candidateById = new Map(graph.candidates.map((c) => [c.nodeId, c]));
   const candidateIds = graph.candidates.map((c) => c.nodeId);
@@ -284,8 +299,7 @@ function buildMonteCarlo(
   const matrix: RoundtripMatrix = new Map();
 
   for (const period of CAMPUS_PERIODS) {
-    const variant: VariantKey = period.stairCongestionFactor !== 1 ? "morning" : "base";
-    const distances = variantCache.get(variant)!;
+    const distances = periodCache.get(period.id)!;
     for (const demand of demands) {
       const weight = periodDemandWeight(demand, period);
       if (weight <= 0) {
@@ -309,7 +323,11 @@ function buildMonteCarlo(
         }
         row.set(
           candidate.nodeId,
-          roundtripForCandidate(distances.get(candidate.nodeId), demand.anchorNodeId, CAMPUS_PREP_SEC),
+          roundtripForCandidate(
+            distances.get(candidate.nodeId),
+            demand.anchorNodeId,
+            opSecFor(candidate),
+          ),
         );
       }
       matrix.set(nodeId, row);
@@ -387,8 +405,14 @@ function buildMonteCarlo(
   };
 }
 
-export function createCampusRealModel(graph: CampusGraph): CampusRealModel {
-  const analysis = solveCampusSpatiotemporalMclp(graph, { weather: "clear" });
+export function createCampusRealModel(
+  graph: CampusGraph,
+  options: SpatiotemporalOptions = {},
+): CampusRealModel {
+  const physicsProfile = options.physicsProfile ?? "realistic_v2";
+  const weather = options.weather ?? "clear";
+  const quantile = options.deterministicDelayQuantile ?? 0.5;
+  const analysis = solveCampusSpatiotemporalMclp(graph, { ...options, weather });
   const demands = buildDemandPoints(graph);
   const candidateById = new Map(graph.candidates.map((c) => [c.nodeId, c]));
 
@@ -406,39 +430,124 @@ export function createCampusRealModel(graph: CampusGraph): CampusRealModel {
   }
 
   const reversedAdjacency = buildReversedAdjacency(graph);
-  const variantFrictions: { key: VariantKey; friction: FrictionConfig }[] = [
-    {
-      key: "base",
-      friction: { weather: "clear", stairCongestionFactor: 1, stairSlipFactor: 1 },
-    },
-    {
-      key: "morning",
-      friction: { weather: "clear", stairCongestionFactor: 1.2, stairSlipFactor: 1 },
-    },
-  ];
-  const variantCache = new Map<VariantKey, Map<string, CandidateDistances>>();
-  for (const variant of variantFrictions) {
-    const costOf = (edge: CampusGraphEdge): number => campusEdgeCost(edge, variant.friction);
-    const cache = new Map<string, CandidateDistances>();
-    for (const candidate of graph.candidates) {
-      const forward = dijkstraCampus(graph, candidate.nodeId, costOf);
-      const reverse = dijkstraCampus(
-        { nodes: graph.nodes, adjacency: reversedAdjacency },
-        candidate.nodeId,
-        costOf,
-      );
-      const forwardToAnchor = new Map<string, number>();
-      const reverseToAnchor = new Map<string, number>();
-      for (const anchorId of anchorIds) {
-        forwardToAnchor.set(anchorId, forward.get(anchorId) ?? Infinity);
-        reverseToAnchor.set(anchorId, reverse.get(anchorId) ?? Infinity);
+  const periodCache = new Map<PeriodId, Map<string, CandidateDistances>>();
+  const buildLegacyVariantCache = (): Map<VariantKey, Map<string, CandidateDistances>> => {
+    const stairSlipFactor = weather === "rain_snow" ? 1.15 : 1;
+    const variantFrictions: { key: VariantKey; friction: FrictionConfig }[] = [
+      {
+        key: "base",
+        friction: { weather, stairCongestionFactor: 1, stairSlipFactor },
+      },
+      {
+        key: "morning",
+        friction: { weather, stairCongestionFactor: 1.2, stairSlipFactor },
+      },
+    ];
+    const variantCache = new Map<VariantKey, Map<string, CandidateDistances>>();
+    for (const variant of variantFrictions) {
+      const cache = new Map<string, CandidateDistances>();
+      // legacy_v1 对照口径：桥接边不进入 legacy 路网，确保历史基线数值零漂移。
+      const costOf = (edge: CampusGraphEdge): number =>
+        edge.kind === "connector_footway" ? Infinity : campusEdgeCost(edge, variant.friction);
+      for (const candidate of graph.candidates) {
+        const forward = dijkstraCampus(graph, candidate.nodeId, costOf);
+        const reverse = dijkstraCampus(
+          { nodes: graph.nodes, adjacency: reversedAdjacency },
+          candidate.nodeId,
+          costOf,
+        );
+        const forwardToAnchor = new Map<string, number>();
+        const reverseToAnchor = new Map<string, number>();
+        for (const anchorId of anchorIds) {
+          forwardToAnchor.set(anchorId, forward.get(anchorId) ?? Infinity);
+          reverseToAnchor.set(anchorId, reverse.get(anchorId) ?? Infinity);
+        }
+        cache.set(candidate.nodeId, { forwardToAnchor, reverseToAnchor });
       }
-      cache.set(candidate.nodeId, { forwardToAnchor, reverseToAnchor });
+      variantCache.set(variant.key, cache);
     }
-    variantCache.set(variant.key, cache);
-  }
+    return variantCache;
+  };
 
-  const monteCarlo = buildMonteCarlo(graph, analysis, demands, variantCache);
+  let legacyVariantCache: Map<VariantKey, Map<string, CandidateDistances>> | null = null;
+  if (physicsProfile === "legacy_v1") {
+    legacyVariantCache = buildLegacyVariantCache();
+    for (const period of CAMPUS_PERIODS) {
+      const variant: VariantKey = period.stairCongestionFactor !== 1 ? "morning" : "base";
+      periodCache.set(period.id, legacyVariantCache.get(variant)!);
+    }
+  } else {
+    const elevations = getCampusElevationMap(graph);
+    const buildingsById = new Map(graph.buildings.map((building) => [building.id, building]));
+    for (const period of CAMPUS_PERIODS) {
+      const config = campusPhysicsV2Config(periodIdToTimeSlot(period.id), {
+        rescuer: options.rescuer,
+        weather: options.physicsWeather ?? (weather === "clear" ? "clear" : "rain_wet"),
+        deterministicDelayQuantile: quantile,
+      });
+      const returnCostOriginal = new Map<CampusGraphEdge, number>();
+      for (const edge of graph.edges) {
+        const input = campusEdgeToPhysicsInput(
+          graph,
+          edge,
+          elevations,
+          buildingsById,
+          config.timeSlot,
+        );
+        returnCostOriginal.set(
+          edge,
+          estimateEdgeDurationSec(input, config, { leg: "return", carry: true }),
+        );
+      }
+      const outboundCostReversed = new Map<CampusGraphEdge, number>();
+      for (const bucket of reversedAdjacency.values()) {
+        for (const edge of bucket) {
+          const input = campusEdgeToPhysicsInput(
+            graph,
+            edge,
+            elevations,
+            buildingsById,
+            config.timeSlot,
+          );
+          outboundCostReversed.set(
+            edge,
+            estimateEdgeDurationSec(input, config, { leg: "outbound", carry: false }),
+          );
+        }
+      }
+      const cache = new Map<string, CandidateDistances>();
+      for (const candidate of graph.candidates) {
+        const forward = dijkstraCampus(
+          graph,
+          candidate.nodeId,
+          (edge) => returnCostOriginal.get(edge) ?? Infinity,
+        );
+        const reverse = dijkstraCampus(
+          { nodes: graph.nodes, adjacency: reversedAdjacency },
+          candidate.nodeId,
+          (edge) => outboundCostReversed.get(edge) ?? Infinity,
+        );
+        const forwardToAnchor = new Map<string, number>();
+        const reverseToAnchor = new Map<string, number>();
+        for (const anchorId of anchorIds) {
+          forwardToAnchor.set(anchorId, forward.get(anchorId) ?? Infinity);
+          reverseToAnchor.set(anchorId, reverse.get(anchorId) ?? Infinity);
+        }
+        cache.set(candidate.nodeId, { forwardToAnchor, reverseToAnchor });
+      }
+      periodCache.set(period.id, cache);
+    }
+  }
+  const opSecFor = (candidate: CampusAedCandidate): number =>
+    physicsProfile === "realistic_v2"
+      ? deterministicOperationSec(
+          candidate.kind === "outdoor" ? "outdoor_24h" : "indoor_wall",
+          quantile,
+        ).totalSec
+      : CAMPUS_PREP_SEC;
+  void legacyVariantCache;
+
+  const monteCarlo = buildMonteCarlo(graph, analysis, demands, periodCache, opSecFor);
 
   const heatByPeriod = {} as Record<PeriodId, CampusPeriodHeatPoint[]>;
   for (const period of CAMPUS_PERIODS) {
@@ -470,9 +579,10 @@ export function createCampusRealModel(graph: CampusGraph): CampusRealModel {
 
   const cardsByPeriod = {} as Record<PeriodId, Map<string, CampusBuildingEmergencyCard>>;
   for (const period of CAMPUS_PERIODS) {
-    const variant: VariantKey = period.stairCongestionFactor !== 1 ? "morning" : "base";
-    const distances = variantCache.get(variant)!;
-    const nightDistances = variantCache.get("base")!;
+    const distances = periodCache.get(period.id)!;
+    const nightDistances = periodCache.get("night")!;
+    const escapeDistances =
+      physicsProfile === "realistic_v2" ? periodCache.get("evening")! : nightDistances;
     const robustIds = analysis.robustPlan.selectedNodeIds;
     const robustOutdoorIds = robustIds.filter(
       (id) => candidateById.get(id)?.kind === "outdoor",
@@ -496,6 +606,7 @@ export function createCampusRealModel(graph: CampusGraph): CampusRealModel {
         anchorNodeId,
         CAMPUS_PREP_SEC,
         period.id,
+        opSecFor,
       ) ?? pickNearestCandidate(
         graph.candidates.map((c) => c.nodeId),
         candidateById,
@@ -503,17 +614,34 @@ export function createCampusRealModel(graph: CampusGraph): CampusRealModel {
         anchorNodeId,
         CAMPUS_PREP_SEC,
         period.id,
+        opSecFor,
       );
       if (!current) {
         continue;
       }
-      const nightFallback = pickNearestCandidate(
+      let nightFallback = pickNearestCandidate(
         outdoorFallbackIds,
         candidateById,
         nightDistances,
         anchorNodeId,
         CAMPUS_PREP_SEC,
+        undefined,
+        opSecFor,
       );
+      if (
+        physicsProfile === "realistic_v2" &&
+        (!nightFallback || !Number.isFinite(nightFallback.roundtripSec))
+      ) {
+        nightFallback = pickNearestCandidate(
+          outdoorFallbackIds,
+          candidateById,
+          escapeDistances,
+          anchorNodeId,
+          CAMPUS_PREP_SEC,
+          undefined,
+          opSecFor,
+        );
+      }
       if (!nightFallback) {
         continue;
       }
@@ -574,6 +702,7 @@ export function createCampusRealModel(graph: CampusGraph): CampusRealModel {
 
   return {
     graph,
+    physicsProfile,
     analysis,
     monteCarlo,
     heatByPeriod,
@@ -682,12 +811,15 @@ function shortestPathWithPredecessors(
   graph: CampusGraph,
   from: string,
   to: string,
+  ignoreConnectors = false,
 ): { edges: CampusGraphEdge[]; nodes: CampusGraphNode[]; totalSec: number } | null {
   if (!graph.nodes.has(from) || !graph.nodes.has(to)) {
     return null;
   }
   const costOf = (edge: CampusGraphEdge): number =>
-    campusEdgeCost(edge, { weather: "clear", stairCongestionFactor: 1, stairSlipFactor: 1 });
+    ignoreConnectors && edge.kind === "connector_footway"
+      ? Infinity
+      : campusEdgeCost(edge, { weather: "clear", stairCongestionFactor: 1, stairSlipFactor: 1 });
   const dist = new Map<string, number>();
   const prev = new Map<string, { nodeId: string; edge: CampusGraphEdge }>();
   for (const id of graph.nodes.keys()) {
@@ -775,7 +907,12 @@ export function buildCampusRouteScenario(
       path: { edges: CampusGraphEdge[]; nodes: CampusGraphNode[]; totalSec: number };
     } | null = null;
     for (const source of orderedSources) {
-      const path = shortestPathWithPredecessors(graph, source, anchorNodeId);
+      const path = shortestPathWithPredecessors(
+        graph,
+        source,
+        anchorNodeId,
+        model.physicsProfile === "legacy_v1",
+      );
       if (!path) {
         continue;
       }

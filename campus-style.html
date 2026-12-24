@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>宿舍区 · 齐鲁工业大学长清校区</title>
+  <style>
+    * { box-sizing: border-box }
+    body { margin:0; overflow:hidden; color:#233b33; background:#efeada; font:14px/1.5 system-ui,"Microsoft YaHei",sans-serif }
+    canvas { display:block; cursor:grab }
+    canvas:active { cursor:grabbing }
+    header, aside, nav { position:fixed; z-index:2; background:rgba(255,254,247,.94); border:1px solid #ffffffad; box-shadow:0 5px 22px #45351916; border-radius:16px; padding:16px 20px }
+    header, aside, footer, .pin { pointer-events:none }
+    header { top:24px; left:24px }
+    small { display:block; letter-spacing:1px; font-size:12px; color:#687662 }
+    h1 { font-size:23px; letter-spacing:.04em; margin:4px 0 }
+    p { margin:0; font-size:12px; color:#596558 }
+    aside { top:24px; right:24px; min-width:205px }
+    strong { display:block; margin:3px 0; font-size:22px; font-variant-numeric:tabular-nums }
+    span { color:#987129; font-size:15px; margin-left:10px }
+    nav { bottom:30px; left:50%; transform:translateX(-50%); display:flex; gap:4px; padding:6px; border-radius:40px }
+    button { cursor:pointer; white-space:nowrap; font:600 14px/1.5 inherit; font-size:14px; padding:10px 21px; border:0; background:none; color:inherit; border-radius:30px }
+    button:hover { background:#edeedc }
+    button[aria-pressed=true] { color:white; background:#275847 }
+    .pin { position:fixed; top:0; left:0; color:white; font-weight:600; background:#244938e8; border-radius:8px; padding:5px 12px; box-shadow:0 3px 8px #1c281f33 }
+    .pin::after { content:""; position:absolute; top:100%; left:50%; height:14px; border-left:1px solid #244938 }
+    footer { position:fixed; bottom:12px; left:18px; color:#495448; text-shadow:0 0 4px #fff; font-size:11px }
+    @media(max-width:760px){
+      header,aside { top:9px; padding:9px 10px; border-radius:10px }
+      header { left:9px; width:53% } aside { right:9px; min-width:auto; max-width:41% }
+      small,p { letter-spacing:0; font-size:10px } h1,strong { font-size:16px } span { font-size:12px; margin-left:4px }
+      nav { bottom:34px } button { padding:9px 14px } footer { left:50%; transform:translateX(-50%); white-space:nowrap; bottom:7px }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <small>齐鲁工业大学 · 长清校区</small>
+    <h1>宿舍区局部样板</h1>
+    <p>布景、AED 点位及人流均为示意</p>
+  </header>
+  <aside>
+    <small>主路 · out_33 → out_34</small>
+    <strong id="grade"></strong>
+    <p id="elevation"></p>
+  </aside>
+  <nav aria-label="镜头切换">
+    <button aria-pressed="true">全景</button><button>中景</button><button>近景</button><button>跟随</button>
+  </nav>
+  <footer>拖动旋转 · 滚轮缩放　© OpenStreetMap contributors</footer>
+  <script type="module" src="/src/scene/DormPreview.ts"></script>
+</body>
+</html>

@@ -110,7 +110,11 @@ describe("spatiotemporalMclp 四时段风险加权鲁棒 MCLP", () => {
   it("两个反常识结论：教学楼 4 台深夜归零，2 室内 + 2 室外立柱全天兜住", () => {
     const demands = buildDemandPoints(graph);
     expect(demands.length).toBe(61);
-    const analysis = solveCampusSpatiotemporalMclp(graph, { weather: "clear" });
+    // 旧基线口径断言：显式声明走 legacy_v1（默认已切到 realistic_v2）。
+    const analysis = solveCampusSpatiotemporalMclp(graph, {
+      weather: "clear",
+      physicsProfile: "legacy_v1",
+    });
 
     const traditionalNight = analysis.traditionalPlan.periodCoverage.find(
       (p) => p.periodId === "night",
@@ -132,7 +136,10 @@ describe("spatiotemporalMclp 四时段风险加权鲁棒 MCLP", () => {
   });
 
   it("输出 K=1→10 边际收益曲线且夜间覆盖率随预算抬升", () => {
-    const analysis = solveCampusSpatiotemporalMclp(graph, { weather: "clear" });
+    const analysis = solveCampusSpatiotemporalMclp(graph, {
+      weather: "clear",
+      physicsProfile: "legacy_v1",
+    });
     expect(analysis.marginalCurve).toHaveLength(10);
     expect(analysis.marginalCurve.map((p) => p.k)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     for (let i = 1; i < analysis.marginalCurve.length; i += 1) {

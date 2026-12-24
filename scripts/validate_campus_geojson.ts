@@ -33,6 +33,16 @@ const sortedHighwayStats = Object.fromEntries(
 
 const graph = buildCampusGraph(geojson);
 const connectivity = graph.outdoorConnectivity;
+const bridging = graph.outdoorBridging;
+const elevationArtifact = JSON.parse(
+  readFileSync(path.join(root, "src", "data", "campusElevation.json"), "utf8"),
+) as {
+  nodeElevationRel: Record<string, number>;
+  buildingElevationRel: Record<string, number>;
+  elevationSpanM: number;
+  datumElevationM: number;
+  quantiles?: Record<string, { p1: number; p5: number; p50: number; p95: number; p99: number; max: number }>;
+};
 const portalFromOsm = graph.buildings.filter((b) => b.entranceSource === "osm").length;
 const portalProjected = graph.buildings.length - portalFromOsm;
 const indoorCandidates = graph.candidates.filter((c) => c.kind === "indoor").length;
@@ -58,14 +68,51 @@ console.log(
 console.log(
   `最大连通分量里程占比: ${connectivity.largestComponentLengthSharePct.toFixed(2)}% (${connectivity.largestComponentLengthM.toFixed(0)}/${connectivity.totalLengthM.toFixed(0)} m)`,
 );
+console.log("--- 合规近邻桥接统计 ---");
+console.log(
+  `桥接前/后连通分量: ${bridging.componentsBefore} → ${bridging.componentsAfter}`,
+);
+console.log(
+  `新增 connector_footway: ${bridging.bridgeCount} 条无向 / ${bridging.bridgeEdgeCount} 条有向 | 桥接总长 ${bridging.bridgeLengthTotalM.toFixed(1)} m | 最长单桥 ${bridging.maxBridgeLengthM.toFixed(1)} m`,
+);
+console.log(
+  `主口径上限 ${bridging.maxBridgeLimitM} m | 放宽桥接 ${bridging.relaxedBridgeCount} 条 | 实际生效上限 ${bridging.effectiveMaxBridgeLimitM.toFixed(1)} m | 目标占比 ≥ ${bridging.targetSharePct}%`,
+);
 console.log("--- 三层耦合图概览 ---");
 console.log(`建筑总层数(参数化骨架): ${levels}`);
 console.log(`OSM 入口门户: ${portalFromOsm} / 投影默认正门: ${portalProjected}`);
 console.log(`AED 候选点: 室内 ${indoorCandidates} + 室外 24h 立柱 ${outdoorCandidates} = ${graph.candidates.length}`);
+console.log("--- DEM 高程分布 ---");
+const quantile = (values: number[], p: number): number => {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const pos = (sorted.length - 1) * p;
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  return lo === hi ? sorted[lo] : sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
+};
+const elevValues = [
+  ...Object.values(elevationArtifact.nodeElevationRel ?? {}),
+  ...Object.values(elevationArtifact.buildingElevationRel ?? {}),
+];
+console.log(
+  `${elevationArtifact.quantiles ? "烘焙产物记录" : "即时计算"} 分位数（n=${elevValues.length}）: ` +
+    `P1=${(elevationArtifact.quantiles?.all?.p1 ?? quantile(elevValues, 0.01)).toFixed(2)}m · ` +
+    `P5=${(elevationArtifact.quantiles?.all?.p5 ?? quantile(elevValues, 0.05)).toFixed(2)}m · ` +
+    `P50=${(elevationArtifact.quantiles?.all?.p50 ?? quantile(elevValues, 0.5)).toFixed(2)}m · ` +
+    `P95=${(elevationArtifact.quantiles?.all?.p95 ?? quantile(elevValues, 0.95)).toFixed(2)}m · ` +
+    `P99=${(elevationArtifact.quantiles?.all?.p99 ?? quantile(elevValues, 0.99)).toFixed(2)}m · ` +
+    `Max=${(elevationArtifact.quantiles?.all?.max ?? quantile(elevValues, 1)).toFixed(2)}m`,
+);
+console.log(
+  `高程基准 ${elevationArtifact.datumElevationM.toFixed(2)} m | 清洗后高差跨度 ${elevationArtifact.elevationSpanM.toFixed(2)} m`,
+);
 
 const gateOk =
-  connectivity.componentCount <= 30 && connectivity.largestComponentSharePct >= 60;
-console.log(`连通性门禁: ${gateOk ? "PASS" : "FAIL"}（阈值: 连通分量 ≤ 30 且最大分量 ≥ 60%）`);
+  connectivity.componentCount <= 30 &&
+  connectivity.largestComponentSharePct >= 99.5 &&
+  connectivity.nodeCount >= 1800;
+console.log(`连通性门禁: ${gateOk ? "PASS" : "FAIL"}（阈值: 最大分量 ≥ 99.5%）`);
 if (!gateOk) {
   process.exitCode = 1;
 }

@@ -17,7 +17,10 @@ const geojson = JSON.parse(
   readFileSync(path.join(root, "data", "campus_qilu_changqing.geojson"), "utf8"),
 ) as CampusGeoJson;
 const graph: CampusGraph = buildCampusGraph(geojson);
-const model: CampusRealModel = createCampusRealModel(graph);
+// 旧基线口径断言：显式声明走 legacy_v1（默认已切到 realistic_v2）。
+const model: CampusRealModel = createCampusRealModel(graph, {
+  physicsProfile: "legacy_v1",
+});
 
 function topHeat(points: CampusPeriodHeatPoint[]): CampusPeriodHeatPoint {
   return [...points].sort((a, b) => b.weight - a.weight)[0];
