@@ -108,9 +108,9 @@ describe("分级精度校园：三个重点片区", () => {
   });
 
   it("门洞真实开洞：有 entrance 用 entrance，缺失按最近人行道边推算，且不是一律正面", () => {
-    const osmBuildings = graph.buildings.filter((b) => b.entranceSource === "osm");
-    expect(osmBuildings.length).toBeGreaterThan(0);
-    for (const building of osmBuildings) {
+    const osmEntranceBuildings = graph.buildings.filter((b) => b.entranceSource === "osm");
+    expect(osmEntranceBuildings.length).toBeGreaterThan(0);
+    for (const building of osmEntranceBuildings) {
       const door = computeDetailedDoor(graph, building);
       expect(door).not.toBeNull();
       expect(door?.source).toBe("osm");

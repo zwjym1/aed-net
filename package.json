@@ -28,8 +28,6 @@
     "vitest": "^5.1.2"
   },
   "dependencies": {
-    "@community-garden/osmbuildings": "4.1.1",
-    "maplibre-gl": "6.23.1",
     "three": "^0.180.0"
   }
 }

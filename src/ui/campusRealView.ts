@@ -24,10 +24,6 @@ import {
   districtBounds,
   partitionBuildings,
 } from "../kernel/campusDistricts";
-import type {
-  CampusMapBackend,
-  CampusRenderBackendId,
-} from "../scene/campusMapBackend";
 import { EcgMonitor } from "../components/EcgMonitor";
 import "./campusRealView.css";
 
@@ -54,20 +50,8 @@ let heatVisible = true;
 let ecg: EcgMonitor | null = null;
 let testing = false;
 let previousProgress = 0;
-let parsedGeo: CampusGeoJson | null = null;
-let activeBackend: CampusRenderBackendId = "three";
-let mapBackend: CampusMapBackend | null = null;
-let backendToken = 0;
 let probeBuildingId: string | null = null;
-const BACKEND_LABEL: Record<CampusRenderBackendId, string> = {
-  three: "自建 Three.js",
-  maplibre: "MapLibre · 卫星体块",
-  osmbuildings: "OSM Buildings · 体块",
-};
 const DEFAULT_HINT = "点击任意建筑查看高亮与应急卡 · 拖拽旋转 · 滚轮缩放";
-declare const __CAMPUS_TILES_AVAILABLE__: boolean;
-const CAMPUS_TILES_AVAILABLE =
-  typeof __CAMPUS_TILES_AVAILABLE__ !== "undefined" && __CAMPUS_TILES_AVAILABLE__ === true;
 
 function escapeHtml(value: string): string {
   return value
@@ -91,17 +75,13 @@ function threeHostElRef(): HTMLElement | null {
   return hostEl?.querySelector<HTMLElement>("#campus-3d-host") ?? null;
 }
 
-function mapHostElRef(): HTMLElement | null {
-  return hostEl?.querySelector<HTMLElement>("#campus-map-host") ?? null;
-}
-
 function syncCanvasDataset(): void {
   const canvas = canvasEl();
   if (!canvas || !hostEl) {
     return;
   }
   canvas.dataset.ready = "true";
-  canvas.dataset.backend = activeBackend;
+  canvas.dataset.backend = "three";
   canvas.dataset.period = activePeriod;
   canvas.dataset.viewMode = activeView;
   canvas.dataset.selectedBuilding = selectedBuildingId ?? "";
@@ -109,8 +89,7 @@ function syncCanvasDataset(): void {
   canvas.dataset.candidates = String(graph?.candidates.length ?? 0);
   canvas.dataset.district = activeDistrict;
   const threeHost = threeHostElRef() ?? hostEl;
-  const activeHost =
-    activeBackend === "three" ? threeHost : (mapHostElRef() ?? threeHost);
+  const activeHost = threeHost;
   if (threeHost.dataset.detailBuildings) {
     canvas.dataset.detailBuildings = threeHost.dataset.detailBuildings;
   }
@@ -174,7 +153,6 @@ function renderShell(parsed: CampusGeoJson, builtGraph: CampusGraph, realModel: 
     <main class="crv-main">
       <section class="crv-stage" id="crv-stage">
         <div class="campus-3d-host" id="campus-3d-host"></div>
-        <div class="campus-map-host" id="campus-map-host" hidden></div>
         <div class="crv-dock" role="group" aria-label="校园操作">
           <div class="crv-view-switch" role="group" aria-label="三维相机视角">
             <button type="button" data-campus-view="top" aria-pressed="true" aria-keyshortcuts="1">主校区俯视 <kbd>1</kbd></button>
@@ -201,16 +179,6 @@ function renderShell(parsed: CampusGeoJson, builtGraph: CampusGraph, realModel: 
           <a href="#engineer">工程师视图</a>
         </nav>
         <p class="crv-hint" id="campus-3d-hint">${DEFAULT_HINT}</p>
-        ${
-          CAMPUS_TILES_AVAILABLE
-            ? `<div class="crv-backend-switch" role="group" aria-label="渲染后端切换（A/B 对比）">
-          <span class="crv-backend-label">渲染后端</span>
-          <button type="button" data-campus-backend="three" aria-pressed="true">自建 Three.js</button>
-          <button type="button" data-campus-backend="maplibre" aria-pressed="false" title="MapLibre GL fill-extrusion + 离线卫星瓦片">MapLibre 卫星体块</button>
-          <button type="button" data-campus-backend="osmbuildings" aria-pressed="false" title="OSMBuildings 4.x WebGL 体块">OSM Buildings 体块</button>
-        </div>`
-            : ""
-        }
         <div class="crv-district-switch" role="group" aria-label="分级精度片区切换">
           <button type="button" data-campus-district="all" aria-pressed="true">全校园</button>
           ${CAMPUS_DISTRICTS.map(
@@ -504,185 +472,14 @@ function handleFps(fps: number): void {
   if (canvas) {
     canvas.dataset.fps = fps.toFixed(1);
   }
-  if (activeBackend !== "three") {
-    const mapHost = mapHostElRef();
-    if (mapHost) {
-      mapHost.dataset.fps = fps.toFixed(1);
-    }
-  }
-}
-
-function updateBackendUi(): void {
-  if (!hostEl) {
-    return;
-  }
-  hostEl.dataset.backend = activeBackend;
-  hostEl.querySelectorAll<HTMLButtonElement>("[data-three-only]").forEach((button) => {
-    button.disabled = activeBackend !== "three";
-  });
-  hostEl.querySelectorAll<HTMLButtonElement>("[data-campus-backend]").forEach((button) => {
-    button.setAttribute("aria-pressed", String(button.dataset.campusBackend === activeBackend));
-  });
-  const hint = hostEl.querySelector<HTMLElement>("#campus-3d-hint");
-  if (hint) {
-    hint.textContent =
-      activeBackend === "three"
-        ? DEFAULT_HINT
-        : `${BACKEND_LABEL[activeBackend]} 后端 · 拖拽/滚轮缩放 · 点击建筑高亮 · 贴地跟跑请切回自建版`;
-  }
-}
-
-function updateHint(message: string): void {
-  const hint = hostEl?.querySelector<HTMLElement>("#campus-3d-hint");
-  if (hint) {
-    hint.textContent = message;
-  }
-}
-
-function disposeMapBackend(): void {
-  if (mapBackend) {
-    try {
-      mapBackend.dispose();
-    } catch (error) {
-      console.error(error);
-    }
-    mapBackend = null;
-  }
-  const mapHost = mapHostElRef();
-  if (mapHost) {
-    mapHost.innerHTML = "";
-    delete mapHost.dataset.backendReady;
-    delete mapHost.dataset.backendError;
-    delete mapHost.dataset.fps;
-  }
-}
-
-async function setBackend(id: CampusRenderBackendId): Promise<void> {
-  if (!hostEl || !graph || !model || !parsedGeo) {
-    return;
-  }
-  if (!CAMPUS_TILES_AVAILABLE && id !== "three") {
-    return;
-  }
-  if (id === activeBackend && (id === "three" || mapBackend)) {
-    return;
-  }
-  const threeHost = threeHostElRef();
-  const mapHost = mapHostElRef();
-  if (!threeHost || !mapHost) {
-    return;
-  }
-  const token = ++backendToken;
-  if (id === "three") {
-    disposeMapBackend();
-    activeBackend = "three";
-    mapHost.hidden = true;
-    threeHost.hidden = false;
-    threeHost.dataset.backendReady = "true";
-    scene?.resume();
-    updateBackendUi();
-    setView(activeView);
-    return;
-  }
-
-  // 地图后端不支持贴地跟跑：从 ground 切入时先切到斜视。
-  if (activeView === "ground") {
-    setView("oblique");
-  }
-
-  activeBackend = id;
-  scene?.suspend();
-  threeHost.hidden = true;
-  mapHost.hidden = false;
-  disposeMapBackend();
-  mapHost.innerHTML = `<div class="campus-map-loading">正在加载 ${BACKEND_LABEL[id]} 后端与本地卫星瓦片…</div>`;
-  mapHost.dataset.backendReady = "false";
-  updateBackendUi();
-
-  try {
-    const options = {
-      onFps: handleFps,
-      onPick: (buildingId: string | null) => selectBuilding(buildingId),
-      onReady: () => {
-        if (token !== backendToken || !hostEl) {
-          return;
-        }
-        mapHost.querySelector(".campus-map-loading")?.remove();
-        mapHost.dataset.backendReady = "true";
-        hostEl.dataset.ready = "true";
-        updateBackendUi();
-        syncCanvasDataset();
-        renderBuildingCard();
-      },
-      heightScale: 1,
-    };
-    const backend: CampusMapBackend =
-      id === "maplibre"
-        ? await (async () => {
-            const { MapLibreCampusBackend } = await import("../scene/MapLibreCampusBackend");
-            return new MapLibreCampusBackend({
-              host: mapHost,
-              graph: graph!,
-              model: model!,
-              geojson: parsedGeo!,
-              options,
-            });
-          })()
-        : await (async () => {
-            const { OsmBuildingsCampusBackend } = await import(
-              "../scene/OsmBuildingsCampusBackend"
-            );
-            return new OsmBuildingsCampusBackend({
-              host: mapHost,
-              graph: graph!,
-              model: model!,
-              geojson: parsedGeo!,
-              options,
-            });
-          })();
-    if (token !== backendToken) {
-      backend.dispose();
-      return;
-    }
-    mapBackend = backend;
-    backend.onBuildingPick = (buildingId) => selectBuilding(buildingId);
-    backend.setPeriod(activePeriod);
-    backend.setDistrict(activeDistrict);
-    backend.setViewMode(activeView);
-    backend.setHeatVisible(heatVisible);
-    backend.setSelectedBuilding(selectedBuildingId);
-    backend.setProbeBuilding(probeBuildingId);
-    updateBackendUi();
-    syncCanvasDataset();
-  } catch (error) {
-    console.error(error);
-    if (token !== backendToken) {
-      return;
-    }
-    disposeMapBackend();
-    activeBackend = "three";
-    mapHost.hidden = true;
-    threeHost.hidden = false;
-    scene?.resume();
-    updateBackendUi();
-    updateHint(`可选后端加载失败，已回退自建 Three.js：${String(error)}`);
-    syncCanvasDataset();
-  }
 }
 
 function setView(mode: Campus3DViewMode): void {
   if (!hostEl || !scene) {
     return;
   }
-  if (activeBackend !== "three" && mode === "ground") {
-    updateHint("贴地跟跑仅自建 Three.js 后端支持，请切回「自建 Three.js」");
-    return;
-  }
   activeView = mode;
   scene.setViewMode(mode);
-  if (activeBackend !== "three") {
-    mapBackend?.setViewMode(mode);
-  }
   syncViewUi(false);
 }
 
@@ -703,9 +500,6 @@ function setPeriod(periodId: PeriodId): void {
   }
   activePeriod = periodId;
   scene.setPeriod(periodId);
-  if (activeBackend !== "three") {
-    mapBackend?.setPeriod(periodId);
-  }
   renderPeriodChip();
   renderBuildingCard();
   syncCanvasDataset();
@@ -718,9 +512,6 @@ function setDistrict(district: Campus3DDistrict): void {
   if (testing) setTesting(false);
   activeDistrict = district;
   scene.setDistrict(district);
-  if (activeBackend !== "three") {
-    mapBackend?.setDistrict(district);
-  }
   hostEl.querySelectorAll<HTMLButtonElement>("[data-campus-district]").forEach((button) => {
     button.setAttribute("aria-pressed", String(button.dataset.campusDistrict === district));
   });
@@ -735,9 +526,6 @@ function selectBuilding(buildingId: string | null): void {
   if (buildingId) setPanel(false);
   selectedBuildingId = buildingId;
   scene.setSelectedBuilding(buildingId);
-  if (activeBackend !== "three") {
-    mapBackend?.setSelectedBuilding(buildingId);
-  }
   renderBuildingCard();
   syncCanvasDataset();
 }
@@ -821,14 +609,6 @@ function bindEvents(): void {
       }
     });
   });
-  hostEl.querySelectorAll<HTMLButtonElement>("[data-campus-backend]").forEach((button) => {
-    button.addEventListener("click", () => {
-      const next = button.dataset.campusBackend as CampusRenderBackendId | undefined;
-      if (next) {
-        void setBackend(next);
-      }
-    });
-  });
   const scrubber = hostEl.querySelector<HTMLInputElement>("#campus-route-scrub");
   scrubber?.addEventListener("input", () => {
     const value = Number(scrubber.value) / 100;
@@ -840,9 +620,6 @@ function bindEvents(): void {
     heatVisible = !heatVisible;
     heatToggle.setAttribute("aria-pressed", String(heatVisible));
     scene?.setHeatVisible(heatVisible);
-    if (activeBackend !== "three") {
-      mapBackend?.setHeatVisible(heatVisible);
-    }
   });
   scene.onBuildingPick = (buildingId) => {
     if (buildingId) {
@@ -856,16 +633,15 @@ function bindEvents(): void {
 function init(host: HTMLElement): void {
   hostEl = host;
   const { geojson: parsed, graph: campusGraph } = changqingCampus(campusGeoRaw);
-  parsedGeo = parsed;
   graph = campusGraph;
   model = createCampusRealModel(graph);
   renderShell(parsed, graph, model);
 
-  const mapHost = host.querySelector<HTMLDivElement>("#campus-3d-host");
-  if (!mapHost) {
+  const stageHost = host.querySelector<HTMLDivElement>("#campus-3d-host");
+  if (!stageHost) {
     throw new Error("3D campus host missing");
   }
-  scene = new CampusRealScene3D(mapHost, graph, model, parsed, {
+  scene = new CampusRealScene3D(stageHost, graph, model, parsed, {
     onRouteProgress: (progress) => {
       // 贴地相机默认循环；单次倒地测试在终点停住，保留判定和手动回看。
       if (testing && previousProgress > 0.9 && progress < 0.1) {
@@ -887,18 +663,9 @@ function init(host: HTMLElement): void {
       }
     },
     onFps: (fps) => {
-      if (activeBackend === "three") {
-        handleFps(fps);
-      }
+      handleFps(fps);
     },
   });
-  (window as unknown as { __campusBackendInfo?: () => Record<string, unknown> }).__campusBackendInfo =
-    () => ({
-      backend: activeBackend,
-      label: BACKEND_LABEL[activeBackend],
-      camera: activeBackend === "three" ? null : (mapBackend?.getCameraInfo() ?? null),
-      ready: host.dataset.ready ?? "",
-    });
   const probeBuilding =
     graph.buildings.find((building) => building.name === "国家重点实验室") ??
     graph.buildings.find((building) => building.name === "教学楼") ??
@@ -914,20 +681,9 @@ function init(host: HTMLElement): void {
   renderBuildingCard();
   renderRouteHud();
   if (activePeriod !== "morning") scene.setPeriod(activePeriod);
-  updateBackendUi();
-
-  const requested = new URLSearchParams(window.location.search).get("backend");
-  const initialBackend: CampusRenderBackendId =
-    CAMPUS_TILES_AVAILABLE && (requested === "maplibre" || requested === "osmbuildings")
-      ? requested
-      : "three";
-  if (initialBackend === "three") {
-    host.dataset.ready = "true";
-    syncCanvasDataset();
-  } else {
-    // 直接以新后端首屏启动：等瓦片/体块就绪后由 onReady 置 data-ready。
-    void setBackend(initialBackend);
-  }
+  host.dataset.backend = "three";
+  host.dataset.ready = "true";
+  syncCanvasDataset();
 }
 
 export function initCampusRealView(host: HTMLElement): void {

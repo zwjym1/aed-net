@@ -19,39 +19,32 @@
 
 #campus-real-view[hidden], #campus-real-view [hidden] { display: none; }
 
-.crv-loading, .crv-main, .crv-stage, .campus-3d-host, .campus-3d-labels,
-.campus-map-host, .campus-map-root, .campus-map-loading {
+.crv-loading, .crv-main, .crv-stage, .campus-3d-host, .campus-3d-labels {
   position: absolute;
   inset: 0;
   overflow: hidden;
 }
 
-.crv-loading, .campus-map-loading {
+.crv-loading {
   display: grid;
   place-items: center;
   background: var(--surface-hud);
   z-index: 3;
 }
 
-.campus-3d-canvas, .campus-map-root canvas {
+.campus-3d-canvas {
   display: block;
   outline: none;
   cursor: grab;
   touch-action: none;
-}
-
-.campus-3d-canvas, .osmb-campus-root .osmb, .osmb-campus-root .osmb-viewport,
-.maplibre-campus-root .maplibregl-canvas-container, .maplibre-campus-root .maplibregl-canvas {
   width: 100%;
   height: 100%;
 }
 
-.osmb-campus-root .osmb { position: relative; }
-.osmb-campus-root .osmb-attribution { display: none; }
-.campus-3d-canvas:active, .campus-map-root canvas:active { cursor: grabbing; }
+.campus-3d-canvas:active { cursor: grabbing; }
 .campus-3d-labels { pointer-events: none; z-index: 2; }
 
-.campus-3d-label, .crv-backend-attribution {
+.campus-3d-label {
   position: absolute;
   padding: 3px 7px;
   border-radius: 6px;
@@ -71,13 +64,6 @@
 :root[data-visual-mode='tactical'] .campus-landmark {color:#baebef; text-shadow:0 1px 3px #00111d;}
 .campus-3d-host[data-view-mode='ground'][data-wayfinding]:not([data-wayfinding=''])::after { content:attr(data-wayfinding); position:absolute; top:18%; left:50%; transform:translateX(-50%); padding:7px 15px; background:#123c39ed; border:1px solid #b6edd3; border-radius:8px; font-size:14px; font-weight:600; color:white; pointer-events:none; white-space:nowrap; }
 .campus-place + .campus-place {color:#526577; background:#f0f4f6ed; font-size:12px;}
-.crv-backend-attribution {
-  right: var(--edge);
-  bottom: var(--above-dock);
-  max-width: min(720px, 90%);
-  border-color: var(--surface-hud-border);
-  text-align: right;
-}
 
 .crv-header, .crv-dock, .crv-side, .crv-emergency, .crv-route-info, #campus-ecg .ecg-card {
   border: 1px solid var(--surface-hud-border);
@@ -210,7 +196,7 @@
   color: var(--text-secondary);
   font-size: 11px;
 }
-.crv-links, .crv-backend-switch, .crv-district-switch, .crv-map-legend, .crv-map-legend span,
+.crv-links, .crv-district-switch, .crv-map-legend, .crv-map-legend span,
 .crv-section-head, .crv-emergency-head, .crv-period-chip, .crv-plan-list li {
   display: flex;
   align-items: center;
@@ -219,7 +205,6 @@
 }
 .crv-links, .crv-section-head, .crv-emergency-head { justify-content: space-between; }
 .crv-side button, .crv-links a { font-size: 11px; padding: 0 7px; background: var(--tint); }
-.crv-backend-label { flex-basis: 100%; color: var(--text-muted); }
 .crv-map-legend { gap: 8px 14px; }
 .crv-map-legend i, .crv-district-dot {
   display: inline-block;
@@ -262,7 +247,7 @@
 .crv-mc-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 11px; }
 .crv-mc-table :is(th, td) { padding: 4px; text-align: right; border-bottom: 1px solid var(--surface-hud-border); }
 .crv-mc-table :is(th, td):first-child { text-align: left; }
-.crv-section .is-danger, .crv-mc-card.is-traditional strong, .crv-backend-attribution .is-error {
+.crv-section .is-danger, .crv-mc-card.is-traditional strong {
   color: color-mix(in srgb, var(--ecg-danger) 65%, var(--text-primary));
 }
 .crv-section .is-ok, .crv-mc-card.is-robust strong, .crv-mc-delta strong {

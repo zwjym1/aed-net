@@ -7,3 +7,6 @@ verify_shots/
 .shots/
 .screenshots/
 public/tiles/
+docs/shots/
+probe_*.json
+probe_*.xml
