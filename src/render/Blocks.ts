@@ -5,9 +5,8 @@ const ivory = new THREE.Color(0xf4e7d0);
 const limestone = new THREE.Color(0xdac7ac);
 const trim = new THREE.Color(0xfff5dc);
 const zinc = new THREE.Color(0x78848a);
-const teal = new THREE.Color(0x08b99a);
-const coral = new THREE.Color(0xfa5546);
-const gold = new THREE.Color(0xffba12);
+const warmRoof = new THREE.Color(0xbeb9af);
+const coolRoof = new THREE.Color(0x49596b);
 
 // uv 按开间和楼层计数。窗框、玻璃、窗内光共用墙面深度，远景按像素足迹淡出细线。
 function facade(night: { value: number }) {
@@ -108,7 +107,7 @@ export function blocks(scene: THREE.Scene, graph: CampusGraph, height: (x: numbe
     roof.set(b.id, top);
     seed = (ranges.length * 0.618034) % 1;
     const start = positions.length / 3;
-    for (const p of ring) vertex(p.x, top, -p.y, coral, -1);
+    for (const p of ring) vertex(p.x, top, -p.y, warmRoof, -1);
     for (const [a,c,d] of faces) indices.push(start+a,start+c,start+d);
     const deckEnd = start + ring.length;
     const stone = dorm || !core ? limestone : ivory;
@@ -185,7 +184,7 @@ export function blocks(scene: THREE.Scene, graph: CampusGraph, height: (x: numbe
         }
       }
     }
-    ranges.push({id:b.id,start,deckEnd,end:positions.length/3,tint:coral,locked:false});
+    ranges.push({id:b.id,start,deckEnd,end:positions.length/3,tint:warmRoof,locked:false});
   }
 
   const geometry = new THREE.BufferGeometry();
@@ -215,7 +214,7 @@ export function blocks(scene: THREE.Scene, graph: CampusGraph, height: (x: numbe
     nightMix.value = night;
     let repaint = false, relight = false;
     for (const r of ranges) {
-      const tint = r.id === selected ? gold : safe.has(r.id) ? teal : coral;
+      const tint = night > 0.5 ? coolRoof : warmRoof;
       if (r.tint !== tint) {
         for (let i=r.start; i<r.deckEnd; i++) color.setXYZ(i,tint.r,tint.g,tint.b);
         color.addUpdateRange(r.start*3,(r.deckEnd-r.start)*3);

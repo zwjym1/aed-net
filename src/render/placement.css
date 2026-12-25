@@ -1,0 +1,11 @@
+#pins .movable{cursor:grab;touch-action:none}
+#pins .pillar:not(.dragging)::after{content:'';position:absolute;top:100%;left:50%;height:var(--beam);width:4px;background:#34d399;box-shadow:0 0 9px #10b981;pointer-events:none}
+#pins [data-planned]{box-shadow:0 0 0 2px #e2f7f0,0 0 14px #10b98180}
+#pins .dragging{z-index:5;cursor:grabbing;outline:2px solid #10b981}
+.coverage-bubble,.snap-point{position:absolute;left:0;top:0;pointer-events:none;box-shadow:var(--shadow);white-space:nowrap}
+.coverage-bubble{z-index:6;border-radius:12px;padding:9px 13px;font-size:13px;color:#e8faf4;background:#112f35f5;font-variant-numeric:tabular-nums}
+.coverage-bubble strong{display:block;font-size:15px;margin-bottom:2px}
+.coverage-bubble b{color:#6ee7b7}.coverage-bubble i{font-style:normal;color:#fbbf24}
+.coverage-bubble b:before,.coverage-bubble i:before{content:'';display:inline-block;width:7px;height:7px;margin:0 5px 1px 0;background:currentColor;border-radius:50%}
+.snap-point{z-index:3;border-radius:50%;background:var(--panel);color:var(--green);width:25px;line-height:23px;text-align:center;border:1px solid;font-size:17px}
+.snap-point.snap{z-index:4;color:white;background:#047857;outline:4px solid #10b98160}

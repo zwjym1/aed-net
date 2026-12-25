@@ -21,7 +21,7 @@ export interface BuildingVisualMeta {
 
 const BASE = 0.15;
 const BAYS = 8;
-const brick = ["#A14E37", "#A55842", "#94432F", "#B26147"];
+const brick = ["#B1A698", "#B9AEA0", "#A69889", "#C2B7AB"];
 type Surface = FacadeTheme | "roof";
 const textures = new Map<Surface, { map: THREE.CanvasTexture; relief: THREE.CanvasTexture }>();
 
@@ -141,7 +141,7 @@ function materials(theme: FacadeTheme, mix: THREE.IUniform<number>) {
   });
   standard.forceSinglePass = true;
   const tactical = new THREE.MeshBasicMaterial({
-    color: 0x102a49,
+    color: 0x293c50,
     transparent: true,
     opacity: 0.32,
     depthWrite: false,
@@ -448,7 +448,7 @@ export class CampusFacadeFactory {
         this.heroes.set(m.id, hero);
       }
       const feature = m.isHero || m.isLandmark;
-      const tint = new THREE.Color(m.hasNightGateLock ? 0xf59e0b : feature ? 0x22d3ee : 0x559ad6);
+      const tint = new THREE.Color(m.hasNightGateLock ? 0x536579 : feature ? 0x91abba : 0x748d9e);
       const roof = roofProfile(ring, m.roofType);
       const door = m.door && new THREE.Vector2(...m.door);
       const edges = ring.map((a, i) => {

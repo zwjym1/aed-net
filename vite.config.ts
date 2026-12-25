@@ -10,6 +10,8 @@ const campusTilesAvailable =
   tilesOverride === "0" ? false : tilesOverride === "1" ? true : tilesOnDisk;
 
 export default defineConfig({
+  // public/ 仅存放离线卫星瓦片；CAMPUS_TILES=0 时整体跳过拷贝，确保产物不含 Esri 瓦片。
+  publicDir: campusTilesAvailable ? "public" : false,
   build: {
     rolldownOptions: {
       output: {

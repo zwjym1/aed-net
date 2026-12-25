@@ -1,82 +1,373 @@
 import './styles/dispatch.css'
 import raw from '../data/campus_qilu_changqing.geojson?raw'
 import presets from '../data/aed_net_presets_payload.json'
-import {buildCampusGraph,type CampusGeoJson,type CampusGraph} from './kernel/campusGraph'
-import {CAMPUS_PERIODS,type PeriodId} from './kernel/spatiotemporalMclp'
+import {buildCampusGraph,type CampusGeoJson,type CampusGraph,type CampusAedFacilityType} from './kernel/campusGraph'
+import type {LivePlacementEvaluation} from './kernel/reachabilityCache'
+import {CAMPUS_PERIODS,FACILITY_COST_WAN,type PeriodId} from './kernel/spatiotemporalMclp'
+import {documentPng} from './export/documentPng'
 import {changqingCampus} from './data/changqingCampus'
-import {Dispatch} from './app/dispatchFacade'
+import {Dispatch,type BudgetPlanResult,type FacilityOperation,type GoalSeekResult,type PlanFocus} from './app/dispatchWorkflow'
 import {sandtable} from './render/Sandtable'
 
 const $=(s:string)=>document.querySelector<HTMLElement>(s)!,menu=$('#campus') as HTMLSelectElement,file=$('input') as HTMLInputElement
 const esc=(s:string)=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 const time=(s:number)=>Number.isFinite(s)?`${Math.floor(Math.ceil(s)/60)}分${String(Math.ceil(s)%60).padStart(2,'0')}秒`:'无可用路线'
 const download=(name:string,text:string,type:string)=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
-let g:CampusGraph,d:Dispatch,map:ReturnType<typeof sandtable>,p:PeriodId='morning',step=1,id='',rings=false,advanced=false,done=false,add=3,focus:'all'|'evening'|'night'='all',curve:number[]=[],notice='',result='',sceneName='',current=0
-const sites=()=>step===1?d.base:d.sites
-const name=(key:string)=>g.candidates.find(c=>c.nodeId===key)?.label.replace('24h 室外立柱 · ','室外立柱 · ').replace('1F','一楼')||'无可用站点'
-const count=(keys:string[],period=p)=>g.buildings.filter(b=>d.row(b.id,period,keys).seconds<=240).length
-function examples(){return g.buildings.map(b=>{const r=d.row(b.id,p,d.base),s=map.straight(b.id,d.base),steep=Math.max(0,...r.segments.map(v=>Math.abs(v.grade))),crowd=r.segments.some(v=>v.crowded);return {b,r,s,score:(s.reason?40:0)+(crowd?8:0)+Math.min(10,steep*100)+(r.seconds>240?15:0)-s.distance/160}}).filter(v=>Number.isFinite(v.r.seconds)&&v.r.seconds>240).sort((a,b)=>b.score-a.score)}
-const btn=(key:string,label:string,on=false)=>`<button data-do="${key}" class="${on?'on':''}">${label}</button>`
-const selector=()=>`<select aria-label="选择楼宇" id="building"><option value="">选择楼宇查看路线</option>${g.buildings.map(b=>`<option value="${esc(b.id)}" ${id===b.id?'selected':''}>${esc(b.name)}</option>`).join('')}</select>`
+let g:CampusGraph,d:Dispatch,map:ReturnType<typeof sandtable>,p:PeriodId='morning',step=1,id='',rings=false,advanced=false,done=false,edit=false,focus:'all'|'morning'|'evening'|'night'='all',curve:number[]=[],notice='',result='',sceneName='',current=0
+let mode:'budget'|'goal_seek'='budget',budgetInput=4,targetInput=85,budgetPlan:BudgetPlanResult|null=null,goalPlan:GoalSeekResult|null=null
+let demoTimer:number|undefined,demoEnd=0,demoStageIndex=0
+let demoSites:string[]|undefined,demoPanel=''
+const sites=()=>demoSites??(step===1?d.base:d.sites)
+let wet=false,facility:CampusAedFacilityType|''='',demoInventory=true,demoCount=0,editTip='',restoringDemo=false
+const facilityNames={indoor_public:'教学室内',indoor_24h_staffed:'宿管站 24h',outdoor_24h_pillar:'室外恒温柱'} as const
+const facilityTypes=Object.keys(facilityNames) as CampusAedFacilityType[]
+const periodNames=['早八上课','午晚就餐','傍晚运动','深夜 23:00']
+const gapMessage='此处开源地图缺小路数据，未强行连线'
+function hasRoadGap(key:string){
+ const b=g.buildings.find(b=>b.id===key)
+ if(!b)return false
+ const gap=(node:string)=>g.nodes.get(node)?.connectivityStatus==='osm_data_gap'
+ return gap(b.groundAccessNodeId)||gap(b.portalNodeId)||g.edges.some(e=>e.src===b.portalNodeId&&gap(e.dst))
+}
+const name=(key:string)=>g.candidates.find(c=>c.nodeId===key)?.label.replace('1F','一楼')||'无可用站点'
+const front=()=>d.selectableBuildings()
+const weatherLabel=()=>wet?'雨雪湿滑':'晴天'
+const count=(keys:string[],period=p)=>front().filter(b=>d.row(b.id,period,keys).seconds<=240).length
+function examples(){return front().map(b=>{const r=d.row(b.id,p,d.base),s=map.straight(b.id,d.base),steep=Math.max(0,...r.segments.map(v=>Math.abs(v.grade))),crowd=r.segments.some(v=>v.crowded);return {b,r,s,score:(s.reason?40:0)+(crowd?8:0)+Math.min(10,steep*100)+(r.seconds>240?15:0)-s.distance/160}}).filter(v=>Number.isFinite(v.r.seconds)&&v.r.seconds>240).sort((a,b)=>b.score-a.score)}
+const btn=(key:string,label:string,on=false)=>`<button data-do="${esc(key)}" class="${on?'on':''}">${label}</button>`
+const selector=()=>`<select aria-label="选择楼宇" id="building"><option value="">选择楼宇查看路线</option>${front().map(b=>`<option value="${esc(b.id)}" ${id===b.id?'selected':''}>${esc(b.name)}</option>`).join('')}</select>`
+const FOCUS_LABEL={all:'全天均衡',morning:'早八教学区',evening:'傍晚操场',night:'深夜宿舍'} as const
+const focusPlan=():PlanFocus=>focus==='all'?'all_day':focus==='morning'?'morning_rush':focus==='evening'?'evening_sport':'late_night'
 function previewBuilding(){
- const reachable=g.buildings.filter(b=>Number.isFinite(d.row(b.id,'morning').seconds)&&Number.isFinite(d.row(b.id,'night').seconds))
+ const reachable=front().filter(b=>Number.isFinite(d.row(b.id,'morning').seconds)&&Number.isFinite(d.row(b.id,'night').seconds))
  const best=reachable.sort((a,b)=>d.row(a.id,'night').seconds-d.row(b.id,'night').seconds)[0]
- return best?.id??examples()[0]?.b.id??g.buildings[0].id
+ return best?.id??examples()[0]?.b.id??front()[0].id
 }
 function advice(key:string,period:PeriodId){
- const r=d.row(key,period);if(!Number.isFinite(r.seconds))return period==='night'&&!d.sites.some(k=>g.nodes.get(k)?.layer==='outdoor')?'当前方案未设置室外立柱。请拨打 120，按调度员指引施救。':'道路不通或取机点关闭。请拨打 120，听从调度员指引，不要盲目离开。'
- const path=r.path,first=path.find(n=>n.layer==='outdoor'),last=path.filter(n=>n.layer==='outdoor').at(-1)
- const direction=first&&last?['东','东北','北','西北','西','西南','南','东南'][(Math.round(Math.atan2(last.y-first.y,last.x-first.x)*4/Math.PI)+8)%8]:''
- const length=path.slice(1).reduce((m,n,i)=>m+Math.hypot(n.x-path[i].x,n.y-path[i].y),0)
- return `${direction?`从正门出楼，沿路往${direction}，`:''}到${name(r.site)}取机，按原路返回。单程约 ${Math.round(length)} 米，预计往返 ${time(r.seconds)}。${r.seconds>240?'超过四分钟，请同步求援。':''}`
+ const r=d.row(key,period,sites());if(!Number.isFinite(r.seconds))return period==='night'?'当前无可达的 24h 宿管站、岗亭或室外立柱。请拨打 120，按调度员指引施救。':'道路不通或取机点关闭。请拨打 120，听从调度员指引，不要盲目离开。'
+ const path=r.path,site=g.candidates.find(c=>c.nodeId===r.site)!
+ const legs:{direction:string;meters:number}[]=[]
+ let length=0
+ for(let i=1;i<path.length;i++){
+  const a=path[i-1],b=path[i],dx=b.x-a.x,dy=b.y-a.y
+  const meters=Math.hypot(dx,dy,b.z-a.z);length+=meters
+  if(a.layer!=='outdoor'||b.layer!=='outdoor'||meters<1)continue
+  const direction=['东','东北','北','西北','西','西南','南','东南'][(Math.round(Math.atan2(dy,dx)*4/Math.PI)+8)%8]
+  const last=legs.at(-1)
+  if(last?.direction===direction)last.meters+=meters;else legs.push({direction,meters})
+ }
+ const floor=path[0]?.floor??1
+ const start=floor>1?`从 ${floor} 楼走楼梯下一楼`:'从一楼出发'
+ const road=legs.map(l=>`向${l.direction}约 ${Math.round(l.meters)} 米`).join('，')
+ const exit=path.some(n=>n.layer==='outdoor')?'，从出入口出楼':''
+ return `${start}${exit}${road?'，沿路'+road:''}，到${name(r.site)}（${facilityNames[site.facilityType]}）取机，按原路返回。单程约 ${Math.round(length)} 米，预计往返 ${time(r.seconds)}。${r.seconds>240?'超过四分钟，请同步求援。':''}`
 }
-function card(){return `<article><small>急救指引　 /　${esc(sceneName)}</small><h2>${esc(g.buildings.find(b=>b.id===id)!.name)}</h2><b>本楼黄金四分钟取机指引卡</b><h4>01　白天 · 走楼梯，严禁等电梯</h4>${esc(advice(id,'morning'))}<h4>02　22:30 后 · 室内锁门</h4>${esc(advice(id,'night'))}<hr>立即拨打 120，安排旁人取机，按调度员指引持续心肺复苏。<br><small>模拟演练用 · 张贴前须现场核对点位和通行条件</small></article>`}
-function report(){return `# ${sceneName} · 校园 AED 布点改造建议单\n\n${done?(add?`保留现有 ${d.base.length} 台，新购 ${add} 台`:'不新增设备，调整现有点位'):'现状评估，尚未生成改造方案'}。${done?'优先目标：'+({all:'全天均衡',evening:'傍晚操场',night:'深夜宿舍'}[focus]):''}\n\n| 时段 | 现状达标楼数 | 方案达标楼数 | 地图总楼数 |\n|---|---:|---:|---:|\n${CAMPUS_PERIODS.map(t=>`| ${t.hours} | ${count(d.base,t.id)} | ${count(d.sites,t.id)} | ${g.buildings.length} |`).join('\n')}\n\n## 点位清单\n\n${d.sites.map((key,i)=>`${i+1}. ${d.base.includes(key)?'保留':add?'新增':'迁入'}：${name(key)}（${g.nodes.get(key)!.lon.toFixed(6)}, ${g.nodes.get(key)!.lat.toFixed(6)}）`).join('\n')}\n\n迁出：${d.base.filter(k=>!d.sites.includes(k)).map(name).join('、')||'无'}。\n\n${hint()}\n\n${notice}\n\n以上为模拟点位与估算。立项前请核验资产、门禁、实际步行路线、室外恒温柜供电与维护责任人。地图含周边建筑，未连通楼宇不计为达标。`}
-function hint(){const k=curve.findIndex((v,i)=>i>0&&v-curve[i-1]<1);return !curve.length?'':k>0?`先考虑买 ${k} 台。再买一台，重点人群覆盖仅多 ${(curve[k]-curve[k-1]).toFixed(1)} 个百分点。`:`增购到 10 台时，重点人群覆盖预计 ${curve[9].toFixed(1)}%。`}
+function cardText(){
+ const target=front().find(b=>b.id===id)??front()[0]
+ return [`急救指引　 /　${sceneName} · ${weatherLabel()} · ${demoTimer?'演示方案，未核实':done?'拟建方案，未核实':'模拟现状'}`,`# ${target.name} · 本楼黄金四分钟取机指引卡`,'立即拨打 120，安排旁人取机，按调度员指引持续心肺复苏。严禁等电梯！','## 01　白天 · 走楼梯，不等电梯','早八时段最快路线：'+advice(target.id,'morning'),'## 02　22:30 后 · 仅找 24h 点位','深夜最近可取机路线：'+advice(target.id,'night'),'模拟演练用 · 张贴前须现场核对点位和通行条件'].join('\n\n')
+}
+function card(){
+ const [meta,title,help,day,dayRoute,night,nightRoute,note]=esc(cardText()).split('\n\n')
+ return `<article><small>${meta}</small><h2>${title.slice(2)}</h2><b>${help}</b><h4>${day.slice(3)}</h4>${dayRoute}<h4>${night.slice(3)}</h4>${nightRoute}<hr><small class="card-note">${note}</small></article>`
+}
+function siteAction(key:string){
+ if(budgetPlan){const op=budgetPlan.operations.find(o=>o.nodeId===key);return op?.action==='buy'?'新增':op?.action==='relocate'?'迁入':'保留'}
+ if(goalPlan){if(goalPlan.phase2Procurement.some(i=>i.nodeId===key))return '新增';return goalPlan.phase1Relocations.find(o=>o.nodeId===key)?.action==='keep'?'保留':'迁入'}
+ return d.base.includes(key)?'保留':'迁入'
+}
+function relocatedOut(){
+ if(budgetPlan)return budgetPlan.operations.filter(o=>o.action==='relocate'&&o.fromNodeId).map(o=>name(o.fromNodeId!))
+ if(goalPlan)return goalPlan.phase1Relocations.filter(o=>o.action==='relocate'&&o.fromNodeId).map(o=>name(o.fromNodeId!))
+ return d.base.filter(k=>!d.sites.includes(k)).map(name)
+}
+const people=(v:number)=>v.toLocaleString('en-US')
+const signedPeople=(v:number)=>`${v>=0?'+':'-'}${people(Math.abs(v))}`
+function onLive(v:LivePlacementEvaluation){
+ $('#covered-people').textContent=people(v.coveredPeople)
+ $('#total-people').textContent=people(v.totalActivePeople)
+ $('#people-pct').textContent=`${Math.round(v.coveredPeoplePct)}%`
+ $('#night-people').textContent=people(v.lateNightCoveredPeople)
+}
+function onMove(from:string,to:string){
+ if(step!==1||advanced||demoTimer||!d.base.includes(from)||d.base.includes(to))return
+ d.moveExistingAed(from,to)
+ demoInventory=false;result=editTip=id='';invalidate();render()
+}
+function peopleMetrics(plan:BudgetPlanResult|GoalSeekResult){
+ const {before,after}=plan
+ const moves=(plan.mode==='budget'?plan.operations:plan.phase1Relocations).filter(o=>o.action==='relocate').length
+ const nightGain=after.lateNightCoveredPeople-before.lateNightCoveredPeople
+ const action=plan.mode==='budget'&&!plan.purchases.length?`0 元挪动 ${moves} 台`:'实施整套方案'
+ const period=periodNames[CAMPUS_PERIODS.findIndex(t=>t.id===after.currentPeriodId)]
+ const delta=after.coveredPeople-before.coveredPeople
+ return `<div data-role="people-metrics"><b>${action}，深夜${nightGain===0?'覆盖人数不变':`${nightGain>0?'多':'少'}覆盖 ${people(Math.abs(nightGain))} 人`}</b><div class="gain">${period} · ${delta<0?'净减':'净增'} <strong>${people(Math.abs(delta))}</strong> 人</div>覆盖人数 ${people(before.coveredPeople)} → ${people(after.coveredPeople)} 人<br>深夜覆盖人数 ${people(before.lateNightCoveredPeople)} → ${people(after.lateNightCoveredPeople)} 人（${signedPeople(after.lateNightCoveredPeople-before.lateNightCoveredPeople)} 人）<br><small>覆盖栋数 ${before.coveredBuildings}/${before.totalBuildings} → ${after.coveredBuildings}/${after.totalBuildings}</small></div>`
+}
+function planHeadline(){
+ if(!done)return '现状评估，尚未生成改造方案。'
+ if(budgetPlan){
+  const rel=budgetPlan.operations.filter(o=>o.action==='relocate').length
+  const buy=budgetPlan.purchases.length
+  return `按预算方案（总预算 ${budgetPlan.budgetWan.toFixed(1)} 万元）：总台数 ${budgetPlan.totalDevices} 台，零元挪机 ${rel} 台，新购 ${buy} 台，合计花费 ${budgetPlan.spendWan.toFixed(1)} 万元，结余 ${budgetPlan.remainingWan.toFixed(1)} 万元。优先目标：${FOCUS_LABEL[focus]}`
+ }
+ if(goalPlan)return `按目标反推（目标 ${goalPlan.targetCoveragePct}%）：总台数 ${goalPlan.totalDevices} 台，总预算 ${goalPlan.totalBudgetWan.toFixed(1)} 万元，达成 ${goalPlan.achievedCoveragePct.toFixed(2)}%。优先目标：${FOCUS_LABEL[focus]}`
+ return '已完成布点优化。'
+}
+function report(){
+ const caliber=d.getDataCaliber()
+ const plan=budgetPlan??goalPlan
+ const peopleTable=done&&plan?`\n\n| 救人优先指标 | 改造前 | 改造后 | 改善 |\n|---|---:|---:|---:|\n| 覆盖人数（主口径时段） | ${plan.before.coveredPeople.toLocaleString('en-US')} 人 | ${plan.after.coveredPeople.toLocaleString('en-US')} 人 | ${signedPeople(plan.after.coveredPeople-plan.before.coveredPeople)} 人 |\n| 覆盖栋数 | ${plan.before.coveredBuildings}/${plan.before.totalBuildings} | ${plan.after.coveredBuildings}/${plan.after.totalBuildings} | ${signedPeople(plan.after.coveredBuildings-plan.before.coveredBuildings)} 栋 |\n| 深夜覆盖人数（22:30 后） | ${plan.before.lateNightCoveredPeople.toLocaleString('en-US')} 人 | ${plan.after.lateNightCoveredPeople.toLocaleString('en-US')} 人 | ${signedPeople(plan.after.lateNightCoveredPeople-plan.before.lateNightCoveredPeople)} 人 |`:''
+ return `# ${sceneName} · 校园 AED 布点改造建议单\n\n${planHeadline()}${peopleTable}\n\n数据口径（唯一主口径）：${caliber.label}；每 ${caliber.peoplePerDot} 人 = 1 颗光点（每时段 ${caliber.dotsPerSlot} 颗）；${caliber.note}。全量原始底图仅作内核校验，不与主口径混用。\n\n| 时段 | 现状达标楼数 | 方案达标楼数 | 现役楼宇数 |\n|---|---:|---:|---:|\n${CAMPUS_PERIODS.map(t=>`| ${t.hours} | ${count(d.base,t.id)} | ${count(d.sites,t.id)} | ${front().length} |`).join('\n')}\n\n## 点位清单\n\n${d.sites.map((key,i)=>`${i+1}. ${siteAction(key)}：${name(key)}（${g.nodes.get(key)!.lon.toFixed(6)}, ${g.nodes.get(key)!.lat.toFixed(6)}）`).join('\n')}\n\n迁出：${relocatedOut().join('、')||'无'}。\n\n${planActions()}\n\n天气：${weatherLabel()}。${notice}\n\n以上为模拟点位与估算。立项前请核验资产、门禁、实际步行路线、室外恒温柜供电与维护责任人。未连通楼宇不计为达标。`}
+function planActions(){
+ const purchases=budgetPlan?.purchases??goalPlan?.phase2Procurement??[]
+ const facilities=facilityTypes.map(t=>{
+  const count=g.candidates.filter(c=>d.sites.includes(c.nodeId)&&c.facilityType===t).length
+  const bought=purchases.filter(o=>o.facilityType===t)
+  const cost=bought.reduce((sum,o)=>sum+o.costWan,0)
+  return `- ${facilityNames[t]}：共 ${count} 台，新买 ${bought.length} 台，单价 ${FACILITY_COST_WAN[t]} 万元，采购小计 ${cost.toFixed(1)} 万元`
+ })
+ const lines=['## 三类设施明细',...facilities]
+ if(!done)return [...lines,'总预算及分期计划：尚未制定。'].join('\n')
+ if(goalPlan)lines.push(goalPlan.achievable?'目标已达到':'候选点能力有限，未达到目标')
+ const first=budgetPlan?.operations.filter(o=>o.action!=='buy')??goalPlan!.phase1Relocations
+ const second=budgetPlan?budgetPlan.purchases.map((o,i)=>operationLine(o,`第 ${i+1} 批 · `)):goalPlan!.phase2Procurement.map(procurementLine)
+ lines.push('','## 一期 · 保留与零元挪机',...first.map(o=>operationLine(o,'- ')))
+ if(!first.length)lines.push('无需调整现有设备。')
+ lines.push('','## 二期 · 分批采购',...second.map(s=>`- ${s}`))
+ if(!second.length)lines.push('无需采购。')
+ return lines.join('\n')
+}
 function drawer(){const r=d.row(id||g.buildings[0].id,p,sites()),values=d.curve(focus);return `<div class="row"><h2>计算依据与高级验证</h2>${btn('close','关闭')}</div><p>physicsV2 · ${esc(g.buildings.find(b=>b.id===id)?.name||g.buildings[0].name)}<br>当前 ${time(r.seconds)}　旧口径 ${time(r.legacy)}</p><p>${esc(r.detail)}</p><h4>保留现有 · K = 1…10 新购收益</h4><div class="curve">${values.map((v,i)=>`<div title="${v.toFixed(2)}%"><small>${v.toFixed(0)}</small><i style="height:${v}px"></i>${i+1}</div>`).join('')}</div><p>柱高为加权覆盖率（%）。楼栋达标以往返及准备合计不超过 240 秒为准。${current===0?'地形来自离线 DEM，坡度与人流为模型估算。':''}</p>${btn('stress','随机倒地压测 500 次')}<p>${result}</p><h4>临时封路</h4><input id="road" placeholder="例如：封闭图书馆附近道路"><div class="row">${btn('block','应用封路')}${btn('reset','恢复通行')}</div><p>${esc(notice)}</p>`}
+function inventoryPanel(){
+ const inv=d.getExistingInventory()
+ const choices=g.candidates.filter(c=>!d.base.includes(c.nodeId)&&(!facility||c.facilityType===facility))
+ return `<div data-role="inventory"><h4>编辑现有 AED（${inv.length} 台）</h4>
+ <p>点地图的 ＋ 或候选楼宇添加，点已有 AED 移除。深夜四分钟内可取回：${d.getKpi('night').reachableCount} 栋。</p>
+ <label>设施类型<select id="facility"><option value="">全部可选点位</option>${facilityTypes.map(t=>`<option value="${t}" ${facility===t?'selected':''}>${facilityNames[t]}</option>`).join('')}</select></label>
+ <select id="aed-node" aria-label="选择新增AED点位">${choices.map(c=>`<option value="${esc(c.nodeId)}">${facilityNames[c.facilityType]} · ${esc(name(c.nodeId))}</option>`).join('')||'<option value="">没有更多同类点位</option>'}</select>
+ <div class="pair">${choices.length?btn('add-aed','加入现有台账'):''}${btn('reset-aed','恢复示范 '+demoCount+' 台')}</div>
+ ${inv.map(item=>`<div class="row" data-node="${esc(item.nodeId)}"><span>${facilityNames[item.facilityType]} · ${esc(name(item.nodeId))}</span>${btn('rm:'+item.nodeId,'移除')}</div>`).join('')}</div>`
+}
+function operationLine(o:FacilityOperation,prefix=''){
+ const action={keep:'保持',relocate:'迁移',buy:'新买'}[o.action]
+ const from=o.action==='relocate'&&o.fromNodeId?`${name(o.fromNodeId)} → `:''
+ const price=o.costWan?`${o.costWan.toFixed(1)} 万元`:'0 元'
+ return `${prefix}${action} · ${price} · ${facilityNames[o.facilityType]}：${from}${name(o.nodeId)}`
+}
+function procurementLine(item:GoalSeekResult['phase2Procurement'][number]){
+ return `第 ${item.batch} 批 · 新买 ${facilityNames[item.facilityType]} · ${name(item.nodeId)} · ${item.costWan.toFixed(1)} 万元 · 累计 ${item.cumulativeWan.toFixed(1)} 万元`
+}
+function budgetResultHtml(plan:BudgetPlanResult){
+ const rel=plan.operations.filter(o=>o.action==='relocate').length
+ const buy=plan.operations.filter(o=>o.action==='buy').length
+ return `<div id="plan-result" data-mode="budget"><hr>${peopleMetrics(plan)}
+ <p>综合覆盖率 ${plan.before.compositeCoveragePct.toFixed(2)}% → ${plan.after.compositeCoveragePct.toFixed(2)}%</p>
+ <p>预算 ${plan.budgetWan.toFixed(1)} 万元：零元挪机 ${rel} 台，新购 ${buy} 台</p><p>合计花费 <b data-role="spend">${plan.spendWan.toFixed(1)}</b> 万元 · 结余 <b data-role="remaining">${plan.remainingWan.toFixed(1)}</b> 万元</p><h4>操作清单</h4><small data-role="budget-counts">零元挪机 ${rel} 台 · 新购 ${buy} 台</small><ul data-role="operations">${plan.operations.map(o=>`<li data-action="${o.action}" data-cost="${o.costWan}">${btn('fly:'+o.nodeId,esc(operationLine(o)))}</li>`).join('')}</ul><p>方案总台数 ${plan.totalDevices} 台（预算上限 ${plan.budgetWan.toFixed(1)} 万元）。</p></div>`
+}
+function goalResultHtml(plan:GoalSeekResult){
+ const p2Total=plan.phase2Procurement.reduce((sum,item)=>sum+item.costWan,0)
+ const staffed=plan.phase1Relocations.filter(o=>o.action==='relocate'&&o.facilityType==='indoor_24h_staffed')
+ const first=plan.phase1Relocations.map(o=>`<li data-action="${o.action}" data-cost="${o.costWan}">${btn('fly:'+o.nodeId,esc(operationLine(o)))}</li>`).join('')
+ const second=plan.phase2Procurement.map(item=>`<li data-batch="${item.batch}" data-cost="${item.costWan}">${btn('fly:'+item.nodeId,esc(procurementLine(item)))}</li>`).join('')
+ return `<div id="plan-result" data-mode="goal_seek"><hr>${peopleMetrics(plan)}
+ <h4>${plan.achievable?'预计达标':'现有候选点不足，暂未达标'}</h4>
+ <p>总台数 <b data-role="total-devices">${plan.totalDevices}</b> 台 · 总预算 <b data-role="total-budget">${plan.totalBudgetWan.toFixed(1)}</b> 万元 · 达成 <b data-role="achieved">${plan.achievedCoveragePct.toFixed(2)}</b>% · 目标 ${plan.targetCoveragePct}%</p>
+ <p>当前时段四分钟内可取回：${count(d.base)} → ${count(d.sites)} 栋。点击清单定位。</p>
+ <div class="phases"><section><h4>一期 · 0 元挪机（${plan.phase1Relocations.length} 台）</h4><small>${staffed.length?`先挪宿管站 ${staffed.length} 台`:'按下列点位调整现有机器'}</small><ul data-role="phase1">${first}</ul>${first?'':'无需挪机'}</section>
+ <section><h4>二期 · 分批采购（${plan.phase2Procurement.length} 台）</h4><small>按批次核对采购清单</small><ol data-role="phase2">${second}</ol>${second?'':'无需采购'}</section></div>
+ <p>二期采购合计 <b data-role="phase2-total">${p2Total.toFixed(1)}</b> 万元 · 总预算 <b data-role="budget-total">${plan.totalBudgetWan.toFixed(1)}</b> 万元</p></div>`
+}
 function render(move=false){
  document.body.classList.toggle('night',p==='night');$('canvas').dataset.ready='false'
  $('nav').innerHTML=['查盲区','定方案','导出用'].map((t,i)=>btn('s'+(i+1),`<em>${i+1}</em>${t}`,step===i+1&&!advanced)).join('')
- $('#time').innerHTML=CAMPUS_PERIODS.map((t,i)=>btn(t.id,`${['早八','午间','傍晚','深夜'][i]}<small>${t.hours.slice(0,5)}</small>`,p===t.id)).join('')
- const total=g.buildings.length,n=map.refresh(id,p,sites(),step===1&&rings,step===2&&done,move),base=count(d.base),period=CAMPUS_PERIODS.find(t=>t.id===p)!
- $('footer').innerHTML=`<i></i>四分钟内　<i></i>超时或不通 ${id?'　｜　绿线畅通 · 黄线有坡 · 橙线费时 · 红虚线为直线':'　｜　拖动旋转 · 右键平移 · 滚轮缩放'} `
+ $('#time').innerHTML=CAMPUS_PERIODS.map((t,i)=>btn(t.id,periodNames[i],p===t.id)).join('')+btn('weather',`<span class="toggle"></span>雨雪天<small>${weatherLabel()}</small>`,wet)
+ const total=front().length;map.refresh(id,p,sites(),step===1&&rings,step===2&&(done||!!demoTimer),move,step===1&&edit&&!advanced,facility,step===1&&!demoTimer&&!advanced)
+ const n=count(sites()),period=CAMPUS_PERIODS.find(t=>t.id===p)!
+ const legend=`<small>橙色人点表示四分钟内还覆盖不到的人${id?'。绿线畅通 · 黄线有坡 · 橙线费时 · 红虚线为直线':''}</small>`
  const panel=$('main');let content=''
- if(advanced)content=drawer()
+ const tip=demoTimer?'':edit?editTip:id&&hasRoadGap(id)?gapMessage:''
+ if(demoTimer)content=demoPanel
+ else if(advanced)content=drawer()
  else if(step===1){
- const demo=examples().slice(0,3),r=id?d.row(id,p,d.base):null,s=id?map.straight(id,d.base):null
- const missing=g.buildings.filter(b=>!Number.isFinite(d.row(b.id,p,d.base).seconds)).length
- content=`<small>${period.hours}　/　模拟现状 · ${d.base.length} 台</small><h1>四分钟能取回吗？</h1><div class="metric"><strong>${n}</strong> / ${total} 栋能取回</div><div class="bar"><i style="width:${n/total*100}%"></i></div><div class="row"><span>${total-n-missing} 栋超时</span><span>${missing} 栋无可用路线</span></div>${p==='night'?'<p>22:30 起室内点位关闭，需找室外立柱。</p>':''}<hr>${btn('ring',`<span class="toggle"></span>对比直线 180 米画圈`,rings)}${selector()}`
- if(r&&s){const max=Math.max(0,...r.segments.map(e=>Math.abs(e.grade)));content+=`<div class="detail"><b>往返 ${time(r.seconds)}</b><p>${Number.isFinite(r.seconds)?`${r.seconds>240?'超时 '+time(r.seconds-240):'四分钟内能取回'} · ${esc(name(r.site))}`:'无法到达开放的取机点。'}</p>${s.reason?`直线穿不过${s.reason}。`:''}${r.segments.some(e=>e.crowded)?'沿途人流拥挤。':''}${max>.025?`最大坡度 ${(max*100).toFixed(1)}%。`:''}<p>深夜：${time(d.row(id,'night',d.base).seconds)}</p></div>${btn('back','返回全校')}`}
- else content+=`<h4>典型盲区</h4>${demo.map(({b,s,r})=>btn('b:'+b.id,`<span>${esc(b.name)} <small>${s.reason?'绕过'+s.reason:''}</small></span> <b>${time(r.seconds)}　›</b>`)).join('')||'<p>暂无可达但超时的楼宇。</p>'}`
- content+=`<button class="primary" data-do="s2">制定改造方案　→</button>`
- }else if(step===2){content=`<small>现有 ${d.base.length} 台　/　模拟采购</small><h1>设备怎么摆？</h1><div class="pair">${btn('move','只挪现有',!add)}${btn('buy','保留并新购',!!add)}</div>${add?`<div class="counter">新增设备 ${btn('down','−')}<b>${add} 台</b>${btn('up','＋')}</div>`:'<p>不花购机费，仅调整现有机器的位置。</p>'}<h4>优先照顾</h4><div class="pair">${['全天均衡','傍晚操场','深夜宿舍'].map((s,i)=>btn('f'+i,s,['all','evening','night'][i]===focus)).join('')}</div><button class="primary" data-do="solve">${done?'重新计算':'优化布点'}</button>${done?`<hr><h4>${period.hours} · 四分钟内可取回</h4><div class="metric">${base}　→　<strong>${n}</strong> 栋</div><p>${d.sites.filter(k=>g.candidates.find(c=>c.nodeId===k)?.kind==='outdoor').length} 处室外 24 小时恒温立柱</p><p>${hint()}</p>${btn('s3','查看导出材料　→')}`:''}`}
- else content=`<div class="row"><h2>后勤立项</h2>${btn('md','下载建议单 ↓')}</div><p>${done?`改造后当前时段 ${n} 栋达标`:'当前为模拟现状，尚未优化。'}</p>${selector()}${card()}<div class="pair">${btn('html','下载取机卡 ↓')}${btn('print','打印本卡')}</div>`
- panel.innerHTML=content;panel.classList.toggle('paper',step===3&&!advanced)
- if($('#building'))$('#building').onchange=e=>choose((e.target as HTMLSelectElement).value)
+  const demo=examples().slice(0,3),r=id?d.row(id,p,d.base):null,s=id?map.straight(id,d.base):null
+  const missing=front().filter(b=>!Number.isFinite(d.row(b.id,p,d.base).seconds)).length
+  content=`<small>${period.hours}　/　模拟现状 · ${d.base.length} 台</small><h1>四分钟能取回吗？</h1><div class="metric"><strong>${n}</strong> / ${total} 栋能取回</div><div class="row"><span>${total-n-missing} 栋超时</span><span>${missing} 栋无可用路线</span></div>${legend}${p==='night'?'<p>22:30 起普通室内点位关闭，需找 24h 宿管站、岗亭或室外立柱。</p>':''}<hr>${btn('ring',`<span class="toggle"></span>对比直线 180 米画圈`,rings)}${edit?'':selector()}<div class="pair">${btn('edit',`<span class="toggle"></span>${edit?'完成编辑':'+ 新增一台'}`,edit)}${edit?'':btn('reset-aed',`恢复示范 ${demoCount} 台`)}</div><p>${demoInventory?`当前为示范 ${demoCount} 台`:`已登记 ${d.base.length} 台`}。拖动 AED 预览人数，松开确认移机。${edit?'可点已有设备移除。':''}</p>${edit?inventoryPanel():''}`
+  if(r&&s){const max=Math.max(0,...r.segments.map(e=>Math.abs(e.grade)));content+=`<div class="detail"><b>往返 ${time(r.seconds)}</b><p>${Number.isFinite(r.seconds)?`${r.seconds>240?'超时 '+time(r.seconds-240):'四分钟内能取回'} · ${esc(name(r.site))}`:'无法到达开放的取机点。'}</p>${s.reason?`直线穿不过${s.reason}。`:''}${r.segments.some(e=>e.crowded)?'沿途人流拥挤。':''}${max>.025?`最大坡度 ${(max*100).toFixed(1)}%。`:''}<p>深夜：${time(d.row(id,'night',d.base).seconds)}</p></div>${btn('back','返回全校')}`}
+  else if(!edit)content+=`<h4>典型盲区</h4>${demo.map(({b,s,r})=>btn('b:'+b.id,`<span>${esc(b.name)} <small>${s.reason?'绕过'+s.reason:''}</small></span> <b>${time(r.seconds)}　›</b>`)).join('')||'<p>暂无可达但超时的楼宇。</p>'}`
+  content+=`<button class="primary" data-do="s2">制定改造方案　→</button>`
+ }else if(step===2){
+  const isBudget=mode==='budget'
+  const solved=isBudget?budgetPlan:goalPlan
+  content=`<small>现有 ${d.base.length} 台　/　改造方案</small><h1>设备怎么摆？</h1><div class="pair">${btn('mode-budget','按手头预算算',isBudget)}${btn('mode-goal','按目标反推',!isBudget)}</div>`
+  content+=`<p>挪机 0 元 · 新买单价：${facilityTypes.map(t=>`${FACILITY_COST_WAN[t]} 万 ${facilityNames[t]}`).join(' · ')}</p>`
+  if(isBudget)content+=`<label>预算（万元）<input id="budget" type="number" min="0" step="0.1" value="${budgetInput}"></label><div class="pair capsules">${[0,4,8,12].map(v=>btn('budget:'+v,v?`${v} 万`:'0 元只挪机',budgetInput===v)).join('')}</div>`
+  else content+=`<label>目标覆盖率（%）<input id="target" type="number" min="1" max="100" step="1" value="${targetInput}"></label><div class="pair">${[75,85,90].map(v=>btn('t:'+v,`${v}%`,targetInput===v)).join('')}</div><p>按目标反推最少总台数与总预算，自动拆分为一期零元挪机与二期分批采购。</p>`
+  content+=`<h4>优先照顾</h4><div class="pair">${['全天均衡','早八教学区','傍晚操场','深夜宿舍'].map((s,i)=>btn('f'+i,s,['all','morning','evening','night'][i]===focus)).join('')}</div><button class="primary" data-do="solve">${solved?'重新计算':'生成方案'}</button>`
+  if(solved)content+=isBudget?budgetResultHtml(budgetPlan!):goalResultHtml(goalPlan!)
+ }else content=`<h2>后勤立项 · 布点建议单</h2><div class="pair">${btn('md','建议单文本 ↓')}${btn('report-png','建议单图片 ↓')}</div><p>${done?`改造后当前时段 ${n} 栋达标。${esc(planHeadline())}`:'当前为模拟现状，尚未优化。'}</p>${selector()}${card()}<div class="pair">${btn('card-md','取机卡文本 ↓')}${btn('card-png','取机卡图片 ↓')}</div><div class="pair">${btn('html','下载取机卡 ↓')}${btn('print','打印本卡')}</div>`
+ panel.innerHTML=(!advanced&&tip?`<div class="detail" role="status">${esc(tip)}</div>`:'')+content;panel.classList.toggle('paper',step===3&&!advanced)
+ if(tip&&!advanced)panel.scrollTop=0
+ if($('#facility'))$('#facility').onchange=e=>{facility=(e.target as HTMLSelectElement).value as typeof facility;editTip='';render()}
+ if($('#building'))$('#building').onchange=e=>{stopDemo();choose((e.target as HTMLSelectElement).value||(step===3?previewBuilding():''))}
 }
 function choose(key:string){id=key;render(true)}
-function invalidate(){done=false;curve=[];d.sites=[...d.base]}
+function selectBuilding(key:string){
+ if(demoTimer)return stopDemo()
+ if(restoringDemo)return
+ if(!edit||advanced)return choose(key)
+ const candidates=g.candidates.filter(c=>c.buildingId===key)
+ const match=candidates.find(c=>d.base.includes(c.nodeId))??candidates.find(c=>!facility||facility===c.facilityType)
+ if(match)return selectAed(match.nodeId)
+ editTip=hasRoadGap(key)?gapMessage:'这栋楼没有匹配的候选点，请选择地图上的 ＋ 或切换设施类型。'
+ render()
+}
+function selectAed(key:string){
+ if(demoTimer)return stopDemo()
+ if(edit&&!advanced){
+  const c=g.candidates.find(c=>c.nodeId===key)!
+  if(d.base.includes(key))d.removeExistingAed(key);else d.addExistingAed(key,c.facilityType)
+  editTip=(c.buildingId&&hasRoadGap(c.buildingId))||g.nodes.get(key)?.connectivityStatus==='osm_data_gap'?gapMessage:''
+  demoInventory=false;result='';invalidate();render();return
+ }
+ return map.flyToSite(key)
+}
+function solvePlan(){
+ const plan=mode==='budget'?d.planByBudget(budgetInput,focusPlan()):d.planByGoalSeek(targetInput,focusPlan())
+ budgetPlan=plan.mode==='budget'?plan:null;goalPlan=plan.mode==='goal_seek'?plan:null;done=true
+ const ops=plan.mode==='budget'?plan.operations:[...plan.phase1Relocations,...plan.phase2Procurement]
+ d.sites=[...new Set(ops.map(o=>o.nodeId))]
+}
+function invalidate(){done=false;curve=[];budgetPlan=null;goalPlan=null;d.sites=[...d.base]}
+function demoStageFn(i:number){
+ const keys=demoSites!
+ step=i<3?1:i<5?2:3;p=i<2?'morning':'night';rings=i===0
+ let site='',title='',text=''
+ if(i===0){
+  title='圈里的人，都能救到吗？'
+  text='冰蓝圆只看直线距离。沿真实道路跑，还要绕墙、上下楼。橙色人点就在四分钟覆盖范围之外。'
+ }else if(i===1){
+  const teaching=g.candidates.filter(c=>c.category==='teaching'&&!keys.includes(c.nodeId))
+  const ranked=teaching.map(c=>({key:c.nodeId,metrics:d.evaluateLivePlacement(keys,0,c.nodeId,{periodId:p}).focusMetrics}))
+  ranked.sort((a,b)=>(b.metrics?.overlapPct??0)-(a.metrics?.overlapPct??0))
+  const best=ranked[0]
+  site=best?.key??keys[0]
+  if(site)keys[0]=site
+  title='教学区 · 看看重复覆盖'
+  text=best?.metrics?`试放在${esc(name(site))}，覆盖的人中有 ${best.metrics.overlapPct.toFixed(0)}% 已有其他设备可用。这台只多覆盖 ${people(best.metrics.netAddedPeople)} 人。`:'同一人能取到多台设备，也只算一次。'
+ }else if(i===2){
+  title='深夜，教学楼锁门了'
+  text='22:30 后，普通室内的 AED 取不到了。再看一眼深夜能救的人数。'
+ }else if(i<5){
+  const type=i===3?'indoor_24h_staffed':'outdoor_24h_pillar',index=i-3
+  const targets=[...d.getReachabilityTable('late_night').candidates.values()].filter(c=>c.facilityType===type&&!keys.includes(c.candidateId))
+  const before=d.evaluateLivePlacement(keys,-1,null,{periodId:p}).coveredPeople
+  const options=targets.map(c=>({key:c.candidateId,total:d.evaluateLivePlacement(keys,index,c.candidateId,{periodId:p}).coveredPeople}))
+  site=options.sort((a,b)=>b.total-a.total)[0]?.key??''
+  if(site)keys[Math.min(index,keys.length)]=site
+  const after=d.evaluateLivePlacement(keys,-1,null,{periodId:p}).coveredPeople
+  title=i===3?'先移到 24 小时宿管站':'再移到室外立柱'
+  text=site?`${esc(name(site))} · 全天可取。深夜覆盖人数 ${people(before)} → ${people(after)} 人（${signedPeople(after-before)} 人）。`:'当前地图没有更多这类点位，保留原位置。'
+ }else if(i===5){
+  title='后勤立项 · 布点建议单'
+  const before=d.evaluateLivePlacement(d.base,-1,null,{periodId:p}).coveredPeople
+  const after=d.evaluateLivePlacement(keys,-1,null,{periodId:p}).coveredPeople
+  text=`深夜覆盖人数 ${people(before)} → ${people(after)} 人（${signedPeople(after-before)} 人）。<hr>${keys.map((key,j)=>`${j+1}. ${d.base.includes(key)?'保留':j<d.base.length?'迁入':'新增'} · ${esc(name(key))}`).join('<br>')}`
+ }else{
+  id=front().sort((a,b)=>d.row(a.id,p,keys).seconds-d.row(b.id,p,keys).seconds)[0].id
+ }
+ demoPanel=i===6?card():`<small>模拟演示 · 不改变台账</small><h2>${title}</h2><p>${text}</p>`
+ render(true);$('main').scrollTop=0
+ if(site){map.flyToSite(site);map.focusSite(site)}
+}
+function updateDemoLabel(){
+ const el=document.querySelector<HTMLButtonElement>('#demo')
+ if(!el)return
+ el.classList.toggle('on',!!demoTimer)
+ el.textContent=demoTimer?`退出演示 · ${Math.max(1,Math.ceil((demoEnd-Date.now())/1000))} 秒`:'▶ 30 秒演示'
+}
+let restoreDemo:(()=>void)|undefined
+function stopDemo(){
+ if(!demoTimer)return
+ clearInterval(demoTimer);demoTimer=undefined;demoSites=undefined;demoPanel='';updateDemoLabel()
+ restoreDemo?.()
+ restoreDemo=undefined
+}
+function toggleDemo(){
+ if(demoTimer)return stopDemo()
+ const before={step,p,id,edit,advanced,rings},scroll=$('main').scrollTop
+ restoreDemo=()=>{
+  ;({step,p,id,edit,advanced,rings}=before)
+  render(true);$('main').scrollTop=scroll
+ }
+ demoSites=[...d.base];advanced=edit=false;id=''
+ demoStageIndex=0;demoEnd=Date.now()+30000
+ demoTimer=window.setInterval(()=>{
+  const remain=demoEnd-Date.now()
+  if(remain<=0)return stopDemo()
+  const stage=[3000,6500,11000,15500,20000,24500].filter(t=>30000-remain>=t).length
+  while(demoStageIndex<stage)demoStageFn(++demoStageIndex)
+  updateDemoLabel()
+ },250)
+ demoStageFn(0);updateDemoLabel()
+}
 document.addEventListener('click',e=>{
  const b=(e.target as Element).closest('button');if(!b)return;const key=b.dataset.do||b.id
+ if(key==='demo')return toggleDemo()
+ if(demoTimer)stopDemo()
  if(key==='home')return map.home();if(key==='plus'||key==='minus')return map.zoomBy(key==='plus'?1.32:.76)
  if(key.startsWith('b:'))return choose(key.slice(2));if(key==='back')return choose('')
- if(/^s[123]$/.test(key)){step=+key[1];advanced=false;return choose(step===3?id||previewBuilding():'')}
+ if(/^s[123]$/.test(key)){step=+key[1];advanced=false;edit=false;$('main').scrollTop=0;return choose(step===3?id||previewBuilding():'')}
  if(CAMPUS_PERIODS.some(t=>t.id===key)){p=key as PeriodId;result='';return render(!!id)}
- if(key==='expert'||key==='close')advanced=!advanced
+ if(key==='expert'||key==='close'){advanced=!advanced;edit=false}
  if(key==='ring')rings=!rings
- if(['up','down','buy','move','f0','f1','f2'].includes(key)){invalidate();if(key.startsWith('f'))focus=(['all','evening','night'] as const)[+key[1]];else add=key==='move'?0:key==='buy'?add||3:Math.max(1,Math.min(10,add+(key==='up'?1:-1)))}
- if(key==='solve'){curve=d.optimize(add,focus);done=true;return choose('')}
+ if(key==='weather'){
+  wet=!wet;d.setWeather(wet?'rain_wet':'clear');result=''
+  if(done)solvePlan()
+  return render()
+ }
+ if(key.startsWith('fly:'))return map.flyToSite(key.slice(4))
+ if(key.startsWith('budget:')){budgetInput=Number(key.slice(7));solvePlan();return choose('')}
+ if(key==='edit'){edit=!edit;id=editTip='';facility='';if(edit)map.home()}
+ if(key==='add-aed')return selectAed(($('#aed-node') as HTMLSelectElement).value)
+ if(key==='reset-aed'){restoringDemo=true;d.resetToDemoInventory();invalidate();demoInventory=true;result=editTip='';edit=false;facility='';restoringDemo=false;return render()}
+ if(key.startsWith('rm:'))return selectAed(key.slice(3))
+ if(key==='mode-budget'||key==='mode-goal'){
+  mode=key==='mode-budget'?'budget':'goal_seek'
+  if(mode==='goal_seek')solvePlan();else invalidate()
+  return choose('')
+ }
+ if(key.startsWith('t:')){targetInput=Number(key.slice(2));solvePlan();return choose('')}
+ if(['f0','f1','f2','f3'].includes(key)){focus=(['all','morning','evening','night'] as const)[+key[1]];if(done)solvePlan()}
+ if(key==='solve'){
+  const field=$(mode==='budget'?'#budget':'#target') as HTMLInputElement
+  if(!field.reportValidity()||!field.value)return
+  if(mode==='budget')budgetInput=field.valueAsNumber;else targetInput=field.valueAsNumber
+  solvePlan();choose('');$('#plan-result').scrollIntoView({block:'start'});return
+ }
  if(key==='stress')result=`500 次中 ${d.stress(p)} 次达标（当前方案）`
  if(key==='block'||key==='reset'){notice=d.close(key==='block'?($('#road') as HTMLInputElement).value:'');invalidate();result=''}
  if(key==='md')return download('校园 AED 布点改造建议单.md',report(),'text/markdown;charset=utf-8')
- if(key==='html')return download('本楼黄金四分钟取机指引卡.html',`<!doctype html><meta charset="utf-8"><title>取机指引卡</title><style>article{font:20px/1.8 sans-serif;max-width:620px;margin:4vh auto;border:4px solid #186957;padding:36px;color:#163831}h2,h4{color:#08765f}small{font-size:15px}</style>${card()}`,'text/html')
+ if(key==='report-png')return documentPng('校园 AED 布点改造建议单.png',report())
+ if(key==='card-png')return documentPng('本楼黄金四分钟取机指引卡.png',cardText())
+ if(key==='card-md')return download('本楼黄金四分钟取机指引卡.md',cardText(),'text/markdown;charset=utf-8')
+ if(key==='html')return download('本楼黄金四分钟取机指引卡.html',`<!doctype html><meta charset="utf-8"><title>取机指引卡</title><style>article{font:20px/1.8 sans-serif;max-width:620px;margin:4vh auto;border:4px solid #186957;padding:36px;color:#163831}h2,h4{color:#08765f}small{font-size:15px}.card-note{display:block;font-size:17px}</style>${card()}`,'text/html')
  if(key==='print')return window.print();render()
 })
+document.addEventListener('input',e=>{
+ const t=e.target as HTMLInputElement
+ if(t.id==='budget'||t.id==='target'){
+  stopDemo()
+  document.querySelectorAll('.capsules button,[data-do^="t:"]').forEach(b=>b.classList.toggle('on',!!t.value&&Number(b.getAttribute('data-do')?.split(':')[1])===Number(t.value)))
+  if(done){invalidate();$('#plan-result')?.remove();$('[data-do="solve"]').textContent='生成方案';map.refresh('',p,d.base,false,false,false,false,'',false)}
+ }
+ if(t.id==='budget'&&Number.isFinite(Number(t.value)))budgetInput=Math.max(0,Number(t.value))
+ if(t.id==='target'&&t.valueAsNumber>0&&t.valueAsNumber<=100)targetInput=t.valueAsNumber
+})
 function start(geo:CampusGeoJson,index:number){
+ stopDemo()
  const campus=index===0?changqingCampus(raw):null
  if(campus)geo=campus.geojson
  const graph=campus?.graph??buildCampusGraph(geo);if(!graph.buildings.length||!graph.candidates.length||!graph.outdoorConnectivity.nodeCount)throw Error('缺少建筑、道路或取机点')
- const model=new Dispatch(graph);map?.dispose();g=graph;d=model;current=index;sceneName=index===4?'本地地图':menu.options[index].text;menu.selectedIndex=index;map=sandtable(g,geo,index===0,d,choose);id=notice=result='';advanced=done=rings=false;step=1;p='morning';curve=[];render()
+ const model=new Dispatch(graph);map?.dispose();g=graph;d=model;current=index;sceneName=index===4?'本地地图':menu.options[index].text;menu.selectedIndex=index;map=sandtable(g,geo,index===0,d,selectBuilding,selectAed,onLive,onMove);wet=false;demoInventory=true;demoCount=d.base.length;facility='';editTip=id=notice=result='';advanced=done=rings=edit=false;step=1;p='morning';curve=[];budgetPlan=null;goalPlan=null;mode='budget';render()
 }
 function preset(i:number):CampusGeoJson{
  const src=presets.presets[i],features:CampusGeoJson['features']=[]
