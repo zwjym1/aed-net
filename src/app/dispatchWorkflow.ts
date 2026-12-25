@@ -76,6 +76,25 @@ export const BASE_BUDGET_K = 4;
 export const MC_TRIALS = 500;
 export const MC_SEED = 20260401;
 
+/**
+ * 两套“覆盖栋数”口径的统一命名，防止同一张卡上数字看似矛盾：
+ * - floorReachable：可达预计算表口径，任一楼层落点往返 ≤240s 即计入（用于人数/楼层水位线/拖拽预览）；
+ * - anchorRetrievable：完整往返物理模拟口径，≥3 层楼从 2 楼中点、≤2 层楼从大厅出发 ≤240s 才计入（首屏/取机卡口径）。
+ * 两者都不修改物理内核参数，只在展示与文档中明确区分。
+ */
+export const BUILDING_COVERAGE_CALIBERS = {
+  floorReachable: {
+    label: "四分钟内至少一层可达栋数",
+    shortLabel: "至少一层可达",
+    note: "按可达预计算表统计：任一楼层落点往返 ≤240 秒即计入，不代表整栋楼都能在四分钟内取回。",
+  },
+  anchorRetrievable: {
+    label: "四分钟内可取回栋数（2 楼/大厅起算）",
+    shortLabel: "2 楼/大厅起算可取回",
+    note: "按完整路径物理模拟统计：≥3 层楼从 2 楼中点、≤2 层楼从大厅出发，取机+返回+贴片 ≤240 秒才计入。",
+  },
+} as const;
+
 export type PlanMode = "relocate_only" | "keep_and_add";
 export type PlanFocus = "all_day" | "morning_rush" | "evening_sport" | "late_night";
 export type InstallForm = "indoor_wall" | "outdoor_24h_pillar";
@@ -941,6 +960,28 @@ export class DispatchWorkflow {
     this.inventory = this.demoInventory.map((item) => ({ ...item }));
     this.applyInventory();
     return this.getExistingInventory();
+  }
+
+  /** 四分钟内至少一层可达栋数（与可达预计算表 buildingMaxFloor 同口径）。 */
+  floorReachableBuildingCount(timeSlot: CampusTimeSlot, sites: readonly string[] = this.sites): number {
+    const table = this.reachabilityFor(timeSlot, this.weatherOf());
+    const selected = [...new Set(sites)];
+    let covered = 0;
+    for (const buildingId of table.buildingIds) {
+      let maxFloor = 0;
+      for (const id of selected) {
+        const floor = table.candidates.get(id)?.buildingMaxFloor[buildingId] ?? 0;
+        if (floor > maxFloor) maxFloor = floor;
+      }
+      if (maxFloor > 0) covered += 1;
+    }
+    return covered;
+  }
+
+  /** 当前时段四分钟内可取回栋数（与首屏 row() 同口径：≥3 层楼从 2 楼、低层楼从大厅起算）。 */
+  retrievableBuildingCount(period: PeriodId = "morning", sites: readonly string[] = this.sites): number {
+    const selected = [...sites];
+    return this.selectableBuildings().filter((building) => this.row(building.id, period, selected).seconds <= GOLDEN_SEC).length;
   }
 
   getKpi(period: PeriodId = "morning"): CampusKpi {
@@ -1850,7 +1891,7 @@ export class DispatchWorkflow {
       "## 一、体检结论（physicsV2 + 离线 DEM）",
       "",
       `- 改造前：综合覆盖 ${proposal.before.compositeCoveragePct.toFixed(2)}% · 当前时段（${meta.label}）${proposal.before.currentPeriodCoveragePct.toFixed(2)}% · 深夜 ${proposal.before.nightCoveragePct.toFixed(2)}%`,
-      `- 救人优先人数口径：覆盖人数 ${proposal.before.coveredPeople.toLocaleString("en-US")} 人（${proposal.before.coveredPeoplePct.toFixed(2)}%） · 覆盖栋数 ${proposal.before.coveredBuildings}/${proposal.before.totalBuildings} · 深夜覆盖人数 ${proposal.before.lateNightCoveredPeople.toLocaleString("en-US")} 人`,
+      `- 救人优先人数口径：覆盖人数 ${proposal.before.coveredPeople.toLocaleString("en-US")} 人（${proposal.before.coveredPeoplePct.toFixed(2)}%） · ${BUILDING_COVERAGE_CALIBERS.floorReachable.label} ${proposal.before.coveredBuildings}/${proposal.before.totalBuildings} · 深夜覆盖人数 ${proposal.before.lateNightCoveredPeople.toLocaleString("en-US")} 人`,
       `- 数据口径（唯一主口径）：${caliber.label} · 每 ${caliber.peoplePerDot} 人 = 1 颗光点（每时段 ${caliber.dotsPerSlot} 颗） · ${caliber.note}。全量原始 OSM 底图仅作内核校验，不与主口径混用。`,
       ...presets.map((p) => `- 典型盲区 ${p.index} · ${p.title}：${p.description}`),
       "",
@@ -1862,9 +1903,10 @@ export class DispatchWorkflow {
       `| 当前时段（${meta.label}） | ${proposal.before.currentPeriodCoveragePct.toFixed(2)}% | ${proposal.after.currentPeriodCoveragePct.toFixed(2)}% | ${signedPp(proposal.improvement.currentPeriodPp)} |`,
       `| 深夜覆盖 | ${proposal.before.nightCoveragePct.toFixed(2)}% | ${proposal.after.nightCoveragePct.toFixed(2)}% | ${signedPp(proposal.improvement.nightPp)} |`,
       `| 覆盖人数（主口径时段） | ${proposal.before.coveredPeople.toLocaleString("en-US")} 人 | ${proposal.after.coveredPeople.toLocaleString("en-US")} 人 | ${signedPeople(peopleNet)} 人 |`,
-      `| 覆盖栋数 | ${proposal.before.coveredBuildings}/${proposal.before.totalBuildings} | ${proposal.after.coveredBuildings}/${proposal.after.totalBuildings} | ${signedPeople(proposal.after.coveredBuildings - proposal.before.coveredBuildings)} 栋 |`,
+      `| ${BUILDING_COVERAGE_CALIBERS.floorReachable.label} | ${proposal.before.coveredBuildings}/${proposal.before.totalBuildings} | ${proposal.after.coveredBuildings}/${proposal.after.totalBuildings} | ${signedPeople(proposal.after.coveredBuildings - proposal.before.coveredBuildings)} 栋 |`,
       `| 深夜覆盖人数（22:30 后） | ${proposal.before.lateNightCoveredPeople.toLocaleString("en-US")} 人 | ${proposal.after.lateNightCoveredPeople.toLocaleString("en-US")} 人 | ${signedPeople(nightPeopleNet)} 人 |`,
       "",
+      `- 楼栋口径提示：${BUILDING_COVERAGE_CALIBERS.floorReachable.label} = ${BUILDING_COVERAGE_CALIBERS.floorReachable.note}；${BUILDING_COVERAGE_CALIBERS.anchorRetrievable.label} = ${BUILDING_COVERAGE_CALIBERS.anchorRetrievable.note}两套口径并存但含义不同，请勿直接互减。`,
       `- 模式：${proposal.mode === "keep_and_add" ? `保留并新增 ${proposal.addCount} 台` : "仅迁移不新增预算"} · 总台数 K=${proposal.budgetK} · 关注口径：${meta.label}`,
       `- 救人优先结论：覆盖人数 ${proposal.before.coveredPeople.toLocaleString("en-US")} → ${proposal.after.coveredPeople.toLocaleString("en-US")}（净增 ${signedPeople(peopleNet)} 人）；深夜覆盖人数 ${proposal.before.lateNightCoveredPeople.toLocaleString("en-US")} → ${proposal.after.lateNightCoveredPeople.toLocaleString("en-US")}（${signedPeople(nightPeopleNet)} 人）。`,
       "",

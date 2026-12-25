@@ -829,7 +829,7 @@ test.describe("AED-Net 一镜到底三步工作流验收", () => {
 
     const target = (await loadPlans(page)).goal85;
     await expect(page.locator("main h2").first()).toHaveText("后勤立项 · 布点建议单");
-    await expect(page.locator("main")).toContainText(/改造后当前时段 \d+ 栋达标/);
+    await expect(page.locator("main")).toContainText(/改造后当前时段四分钟内可取回 \d+ 栋/);
     await expect(page.locator("main")).toContainText(
       `按目标反推（目标 ${target.targetCoveragePct}%）：总台数 ${target.totalDevices} 台，总预算 ${target.totalBudgetWan.toFixed(1)} 万元，达成 ${target.achievedCoveragePct.toFixed(2)}%`,
     );
@@ -854,7 +854,7 @@ test.describe("AED-Net 一镜到底三步工作流验收", () => {
     expect(report).toContain(
       `| 深夜覆盖人数（22:30 后） | ${fmtPeople(target.beforeNightPeople)} 人 | ${fmtPeople(target.afterNightPeople)} 人 |`,
     );
-    expect(report).toContain("| 时段 | 现状达标楼数 | 方案达标楼数 | 现役楼宇数 |");
+    expect(report).toContain("| 时段 | 现状四分钟内可取回楼数 | 方案四分钟内可取回楼数 | 现役楼宇数 |");
     expect(report).toContain("## 点位清单");
     expect(report).toContain("## 一期 · 保留与零元挪机");
     expect(report).toContain("## 二期 · 分批采购");

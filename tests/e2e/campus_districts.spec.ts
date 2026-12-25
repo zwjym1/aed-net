@@ -22,7 +22,7 @@ test.describe("界面统计口径与打印布局回归", () => {
       page.locator('main button[data-do="md"]').dispatchEvent("click"),
     ]);
     const report = await readDownloadText(download);
-    expect(report).toContain("| 时段 | 现状达标楼数 | 方案达标楼数 | 现役楼宇数 |");
+    expect(report).toContain("| 时段 | 现状四分钟内可取回楼数 | 方案四分钟内可取回楼数 | 现役楼宇数 |");
     expect(report).toContain("| 08:00–11:30 | 4 | 4 | 50 |");
     expect(report).toContain("| 22:30–06:30 | 0 | 0 | 50 |");
     expect(report).not.toContain("169");

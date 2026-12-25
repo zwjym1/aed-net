@@ -7,7 +7,7 @@ import type {LivePlacementEvaluation} from './kernel/reachabilityCache'
 import {CAMPUS_PERIODS,FACILITY_COST_WAN,type PeriodId} from './kernel/spatiotemporalMclp'
 import {documentPng} from './export/documentPng'
 import {changqingCampus} from './data/changqingCampus'
-import {Dispatch,facilityActionLabel,type BudgetPlanResult,type FacilityOperation,type GoalSeekResult,type PlanFocus} from './app/dispatchWorkflow'
+import {BUILDING_COVERAGE_CALIBERS,Dispatch,facilityActionLabel,type BudgetPlanResult,type FacilityOperation,type GoalSeekResult,type PlanFocus} from './app/dispatchWorkflow'
 import {FIELD_EXTRA_OBSERVATIONS,FIELD_VALIDATION_RECORDS} from './data/fieldValidation'
 import {sandtable} from './render/Sandtable'
 import {OnboardingTour} from './ui/onboardingTour'
@@ -36,7 +36,7 @@ function hasRoadGap(key:string){
 const name=(key:string)=>g.candidates.find(c=>c.nodeId===key)?.label.replace('1F','一楼')||'无可用站点'
 const front=()=>d.selectableBuildings()
 const weatherLabel=()=>wet?'雨雪湿滑':'晴天'
-const count=(keys:string[],period=p)=>front().filter(b=>d.row(b.id,period,keys).seconds<=240).length
+const count=(keys:string[],period=p)=>d.retrievableBuildingCount(period,keys)
 function examples(){return front().map(b=>{const r=d.row(b.id,p,d.base),s=map.straight(b.id,d.base),steep=Math.max(0,...r.segments.map(v=>Math.abs(v.grade))),crowd=r.segments.some(v=>v.crowded);return {b,r,s,score:(s.reason?40:0)+(crowd?8:0)+Math.min(10,steep*100)+(r.seconds>240?15:0)-s.distance/160}}).filter(v=>Number.isFinite(v.r.seconds)&&v.r.seconds>240).sort((a,b)=>b.score-a.score)}
 const btn=(key:string,label:string,on=false)=>`<button data-do="${esc(key)}" class="${on?'on':''}">${label}</button>`
 const selector=()=>`<select aria-label="选择楼宇" id="building"><option value="">选择楼宇查看路线</option>${front().map(b=>`<option value="${esc(b.id)}" ${id===b.id?'selected':''}>${esc(b.name)}</option>`).join('')}</select>`
@@ -108,7 +108,7 @@ function peopleMetrics(plan:BudgetPlanResult|GoalSeekResult){
  const action=plan.mode==='budget'&&!plan.purchases.length&&!upgrades?`0 元挪动 ${moves} 台`:'实施整套方案'
  const period=periodNames[CAMPUS_PERIODS.findIndex(t=>t.id===after.currentPeriodId)]
  const delta=after.coveredPeople-before.coveredPeople
- return `<div data-role="people-metrics"><b>${action}，深夜${nightGain===0?'覆盖人数不变':`${nightGain>0?'多':'少'}覆盖 ${people(Math.abs(nightGain))} 人`}</b><div class="gain">${period} · ${delta<0?'净减':'净增'} <strong>${people(Math.abs(delta))}</strong> 人</div>覆盖人数 ${people(before.coveredPeople)} → ${people(after.coveredPeople)} 人<br>深夜覆盖人数 ${people(before.lateNightCoveredPeople)} → ${people(after.lateNightCoveredPeople)} 人（${signedPeople(after.lateNightCoveredPeople-before.lateNightCoveredPeople)} 人）<br><small>覆盖栋数 ${before.coveredBuildings}/${before.totalBuildings} → ${after.coveredBuildings}/${after.totalBuildings}</small></div>`
+ return `<div data-role="people-metrics"><b>${action}，深夜${nightGain===0?'覆盖人数不变':`${nightGain>0?'多':'少'}覆盖 ${people(Math.abs(nightGain))} 人`}</b><div class="gain">${period} · ${delta<0?'净减':'净增'} <strong>${people(Math.abs(delta))}</strong> 人</div>覆盖人数 ${people(before.coveredPeople)} → ${people(after.coveredPeople)} 人<br>深夜覆盖人数 ${people(before.lateNightCoveredPeople)} → ${people(after.lateNightCoveredPeople)} 人（${signedPeople(after.lateNightCoveredPeople-before.lateNightCoveredPeople)} 人）<br><small>${BUILDING_COVERAGE_CALIBERS.floorReachable.label} ${before.coveredBuildings}/${before.totalBuildings} → ${after.coveredBuildings}/${after.totalBuildings}（任一楼层落点 ≤240 秒，非整栋可取回）</small></div>`
 }
 function planHeadline(){
  if(!done)return '现状评估，尚未生成改造方案。'
@@ -162,8 +162,8 @@ function fieldValidationReport(){
 function report(){
  const caliber=d.getDataCaliber()
  const plan=budgetPlan??goalPlan
- const peopleTable=done&&plan?`\n\n| 救人优先指标 | 改造前 | 改造后 | 改善 |\n|---|---:|---:|---:|\n| 覆盖人数（主口径时段） | ${plan.before.coveredPeople.toLocaleString('en-US')} 人 | ${plan.after.coveredPeople.toLocaleString('en-US')} 人 | ${signedPeople(plan.after.coveredPeople-plan.before.coveredPeople)} 人 |\n| 覆盖栋数 | ${plan.before.coveredBuildings}/${plan.before.totalBuildings} | ${plan.after.coveredBuildings}/${plan.after.totalBuildings} | ${signedPeople(plan.after.coveredBuildings-plan.before.coveredBuildings)} 栋 |\n| 深夜覆盖人数（22:30 后） | ${plan.before.lateNightCoveredPeople.toLocaleString('en-US')} 人 | ${plan.after.lateNightCoveredPeople.toLocaleString('en-US')} 人 | ${signedPeople(plan.after.lateNightCoveredPeople-plan.before.lateNightCoveredPeople)} 人 |`:''
- return `# ${sceneName} · 校园 AED 布点改造建议单\n\n${planHeadline()}${peopleTable}\n\n数据口径（唯一主口径）：${caliber.label}；每 ${caliber.peoplePerDot} 人 = 1 颗光点（每时段 ${caliber.dotsPerSlot} 颗）；${caliber.note}。全量原始底图仅作内核校验，不与主口径混用。\n\n| 时段 | 现状达标楼数 | 方案达标楼数 | 现役楼宇数 |\n|---|---:|---:|---:|\n${CAMPUS_PERIODS.map(t=>`| ${t.hours} | ${count(d.base,t.id)} | ${count(d.sites,t.id)} | ${front().length} |`).join('\n')}\n\n## 点位清单\n\n${d.sites.map((key,i)=>`${i+1}. ${siteAction(key)}：${name(key)}（${g.nodes.get(key)!.lon.toFixed(6)}, ${g.nodes.get(key)!.lat.toFixed(6)}）`).join('\n')}\n\n迁出：${relocatedOut().join('、')||'无'}。\n\n${planActions()}${fieldValidationReport()}\n\n天气：${weatherLabel()}。${notice}\n\n以上为模拟点位与估算。立项前请核验资产、门禁、实际步行路线、室外恒温柜供电与维护责任人。未连通楼宇不计为达标。`}
+ const peopleTable=done&&plan?`\n\n| 救人优先指标 | 改造前 | 改造后 | 改善 |\n|---|---:|---:|---:|\n| 覆盖人数（主口径时段） | ${plan.before.coveredPeople.toLocaleString('en-US')} 人 | ${plan.after.coveredPeople.toLocaleString('en-US')} 人 | ${signedPeople(plan.after.coveredPeople-plan.before.coveredPeople)} 人 |\n| ${BUILDING_COVERAGE_CALIBERS.floorReachable.label} | ${plan.before.coveredBuildings}/${plan.before.totalBuildings} | ${plan.after.coveredBuildings}/${plan.after.totalBuildings} | ${signedPeople(plan.after.coveredBuildings-plan.before.coveredBuildings)} 栋 |\n| 深夜覆盖人数（22:30 后） | ${plan.before.lateNightCoveredPeople.toLocaleString('en-US')} 人 | ${plan.after.lateNightCoveredPeople.toLocaleString('en-US')} 人 | ${signedPeople(plan.after.lateNightCoveredPeople-plan.before.lateNightCoveredPeople)} 人 |`:''
+ return `# ${sceneName} · 校园 AED 布点改造建议单\n\n${planHeadline()}${peopleTable}\n\n数据口径（唯一主口径）：${caliber.label}；每 ${caliber.peoplePerDot} 人 = 1 颗光点（每时段 ${caliber.dotsPerSlot} 颗）；${caliber.note}。全量原始底图仅作内核校验，不与主口径混用。\n\n| 时段 | 现状四分钟内可取回楼数 | 方案四分钟内可取回楼数 | 现役楼宇数 |\n|---|---:|---:|---:|\n${CAMPUS_PERIODS.map(t=>`| ${t.hours} | ${count(d.base,t.id)} | ${count(d.sites,t.id)} | ${front().length} |`).join('\n')}\n\n> 楼栋口径说明：“${BUILDING_COVERAGE_CALIBERS.anchorRetrievable.label}”按完整往返物理模拟，≥3 层楼从 2 楼中点、≤2 层楼从大厅出发，取机+返回+贴片 ≤240 秒才计入；“${BUILDING_COVERAGE_CALIBERS.floorReachable.label}”按可达预计算表统计任一楼层落点 ≤240 秒，数值通常更宽，两套口径不可直接互减。\n\n## 点位清单\n\n${d.sites.map((key,i)=>`${i+1}. ${siteAction(key)}：${name(key)}（${g.nodes.get(key)!.lon.toFixed(6)}, ${g.nodes.get(key)!.lat.toFixed(6)}）`).join('\n')}\n\n迁出：${relocatedOut().join('、')||'无'}。\n\n${planActions()}${fieldValidationReport()}\n\n天气：${weatherLabel()}。${notice}\n\n以上为模拟点位与估算。立项前请核验资产、门禁、实际步行路线、室外恒温柜供电与维护责任人。未连通楼宇不计为达标。`}
 function planActions(){
  const phase1Ops:FacilityOperation[]=budgetPlan?budgetPlan.operations.filter(o=>o.costWan===0):goalPlan?goalPlan.phase1Relocations:[]
  const phase2Ops:FacilityOperation[]=budgetPlan?budgetPlan.operations.filter(o=>o.costWan>0):goalPlan?goalPlan.phase2Procurement.map(i=>({action:i.action,fromNodeId:i.fromNodeId,nodeId:i.nodeId,label:i.label,facilityType:i.facilityType,facilityTypeLabel:i.facilityTypeLabel,costWan:i.costWan,coords:i.coords})):[]
@@ -230,7 +230,7 @@ function goalResultHtml(plan:GoalSeekResult){
  return `<div id="plan-result" data-mode="goal_seek"><hr>${peopleMetrics(plan)}
  <h4>${plan.achievable?'预计达标':'现有候选点不足，暂未达标'}</h4>
  <p>总台数 <b data-role="total-devices">${plan.totalDevices}</b> 台 · 总预算 <b data-role="total-budget">${plan.totalBudgetWan.toFixed(1)}</b> 万元 · 达成 <b data-role="achieved">${plan.achievedCoveragePct.toFixed(2)}</b>% · 目标 ${plan.targetCoveragePct}%</p>
- <p>当前时段四分钟内可取回：${count(d.base)} → ${count(d.sites)} 栋。点击清单定位。</p>
+ <p>${BUILDING_COVERAGE_CALIBERS.anchorRetrievable.label}：${count(d.base)} → ${count(d.sites)} 栋。点击清单定位。</p><small>口径区分：${BUILDING_COVERAGE_CALIBERS.floorReachable.label}统计任一楼层落点；${BUILDING_COVERAGE_CALIBERS.anchorRetrievable.label}统计 2 楼（低层为大厅）完整往返+贴片，数字更保守，两者不可直接互减。</small>
  <div class="phases"><section><h4>一期 · 0 元挪机（${plan.phase1Relocations.length} 台）</h4><small>${p1Hint}</small><ul data-role="phase1">${first}</ul>${first?'':'无需挪机'}</section>
  <section><h4>二期 · 分批采购与升级（${plan.phase2Procurement.length} 项）</h4><small>按批次核对采购与升级清单</small><ol data-role="phase2">${second}</ol>${second?'':'无需采购或升级'}</section></div>
  <p>二期合计 <b data-role="phase2-total">${p2Total.toFixed(1)}</b> 万元 · 总预算 <b data-role="budget-total">${plan.totalBudgetWan.toFixed(1)}</b> 万元（一期 0.0 + 二期 ${p2Total.toFixed(1)}）</p></div>`
@@ -262,7 +262,7 @@ function render(move=false){
   else content+=`<label>目标覆盖率（%）<input id="target" type="number" min="1" max="100" step="1" value="${targetInput}"></label><div class="pair">${[75,85,90].map(v=>btn('t:'+v,`${v}%`,targetInput===v)).join('')}</div><p>按目标反推最少总台数与总预算，自动拆分为一期零元同档迁移与二期分批升级/采购。</p>`
   content+=`<h4>优先照顾</h4><div class="pair">${['全天均衡','早八教学区','傍晚操场','深夜宿舍'].map((s,i)=>btn('f'+i,s,['all','morning','evening','night'][i]===focus)).join('')}</div><button class="primary" data-do="solve">${solved?'重新计算':'生成方案'}</button>`
   if(solved)content+=isBudget?budgetResultHtml(budgetPlan!):goalResultHtml(goalPlan!)
- }else content=`<h2>后勤立项 · 布点建议单</h2><div class="pair">${btn('md','建议单文本 ↓')}${btn('report-png','建议单图片 ↓')}</div><p>${done?`改造后当前时段 ${n} 栋达标。${esc(planHeadline())}`:'当前为模拟现状，尚未优化。'}</p>${selector()}${card()}<div class="pair">${btn('card-md','取机卡文本 ↓')}${btn('card-png','取机卡图片 ↓')}</div><div class="pair">${btn('html','下载取机卡 ↓')}${btn('print','打印本卡')}</div>`
+ }else content=`<h2>后勤立项 · 布点建议单</h2><div class="pair">${btn('md','建议单文本 ↓')}${btn('report-png','建议单图片 ↓')}</div><p>${done?`改造后当前时段四分钟内可取回 ${n} 栋。${esc(planHeadline())}`:'当前为模拟现状，尚未优化。'}</p>${selector()}${card()}<div class="pair">${btn('card-md','取机卡文本 ↓')}${btn('card-png','取机卡图片 ↓')}</div><div class="pair">${btn('html','下载取机卡 ↓')}${btn('print','打印本卡')}</div>`
  panel.innerHTML=(!advanced&&tip?`<div class="detail" role="status">${esc(tip)}</div>`:'')+content;panel.classList.toggle('paper',step===3&&!advanced)
  if(tip&&!advanced)panel.scrollTop=0
  if($('#facility'))$('#facility').onchange=e=>{facility=(e.target as HTMLSelectElement).value as typeof facility;editTip='';render()}
