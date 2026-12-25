@@ -54,9 +54,39 @@ describe("三类高校真实设施与造价模型", () => {
     ).toEqual([
       [88.24, 78.71],
       [112.43, 99.16],
-      [145.37, 174.33],
-      [183.93, 215.82],
+      [145.37, 213.31],
+      [183.93, 233.36],
     ]);
+    // 逐条绑定校验：预测值必须由对应模型路线重算得出，不能与 2# 教学楼 5F 等其他路线混用
+    const raw = readFileSync(path.join(root, "data", "campus_qilu_changqing.geojson"), "utf8");
+    const main = changqingCampus(raw).graph;
+    const mainWorkflow = createDispatchWorkflow(main);
+    const teaching = main.buildings.find((b) => b.name === "2#教学楼")!;
+    const staffed = main.candidates.find((c) => c.facilityType === "indoor_24h_staffed" && /13号楼/.test(c.label))!;
+    const expected = [
+      [teaching.id, 2, "evening_sport", [staffed.nodeId]],
+      [teaching.id, 2, "morning_rush", [staffed.nodeId]],
+      [staffed.buildingId!, 6, "evening_sport", [staffed.nodeId]],
+      [staffed.buildingId!, 6, "morning_rush", [staffed.nodeId]],
+    ] as const;
+    FIELD_VALIDATION_RECORDS.forEach((record, i) => {
+      const [buildingId, floor, timeSlot, sitePool] = expected[i];
+      const report = mainWorkflow.inspectBuilding({
+        buildingId,
+        floor,
+        timeSlot,
+        weather: "clear",
+        sitePool: record.id.startsWith("route1") ? undefined : sitePool,
+      });
+      expect(report.roundtripSec).toBeCloseTo(record.predictedSec, 2);
+    });
+    // 5F 是另一条路线，不能再与 6F 宿舍记录相同
+    const fiveFloor = mainWorkflow.inspectBuilding({ buildingId: teaching.id, floor: 5, timeSlot: "evening_sport", weather: "clear" });
+    expect(fiveFloor.roundtripSec).toBeCloseTo(174.33, 2);
+    expect(FIELD_VALIDATION_RECORDS[2].predictedSec).not.toBe(fiveFloor.roundtripSec);
+    // 宿管值班室为 24h 可用，深夜仍可取机（门禁条件与记录备注一致）
+    const night = mainWorkflow.inspectBuilding({ buildingId: staffed.buildingId!, floor: 6, timeSlot: "late_night", weather: "clear", sitePool: [staffed.nodeId] });
+    expect(night.roundtripSec).not.toBeNull();
     expect(FIELD_VALIDATION_RECORDS.some((r) => r.routeLabel.includes("操场跑道内侧"))).toBe(false);
     const route2 = FIELD_VALIDATION_RECORDS.filter((r) => r.routeLabel.includes("宿管值班室"));
     expect(route2.every((r) => r.note.includes("宿管值班室有人值守、门半锁（夜间需值班员开门）"))).toBe(true);
@@ -76,8 +106,8 @@ describe("三类高校真实设施与造价模型", () => {
         (sum, r) => sum + (Math.abs(r.measuredSec - r.predictedSec) / r.measuredSec) * 100,
         0,
       ) / FIELD_VALIDATION_RECORDS.length;
-    expect(mae).toBeCloseTo(20.9125, 3);
-    expect(mape).toBeCloseTo(14.9657, 3);
+    expect(mae).toBeCloseTo(35.0425, 3);
+    expect(mape).toBeCloseTo(24.0533, 3);
   });
 
   it("财务动作标签与四类成本口径一致", () => {

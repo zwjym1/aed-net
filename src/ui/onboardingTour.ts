@@ -17,7 +17,7 @@ export const ONBOARDING_STORAGE_KEY = "aed-net.onboarding-guide.v1";
 
 const STEPS: ReadonlyArray<{ text: string; next: string; anchor: string }> = [
   {
-    text: "看顶部覆盖人数与左侧查盲区：点一栋楼，看真实路线与往返秒数。",
+    text: "先看四分钟取机覆盖人数，切换时段查盲区。点一栋楼，核对模拟路线与往返秒数。",
     next: "下一步",
     anchor: "main",
   },
@@ -27,7 +27,7 @@ const STEPS: ReadonlyArray<{ text: string; next: string; anchor: string }> = [
     anchor: 'nav button[data-do="s2"]',
   },
   {
-    text: "第 3 步导出用：下载立项建议单与本楼取机卡，直接打印。",
+    text: "第 3 步导出用：下载建议单和取机卡规划稿，现场核验后再张贴。",
     next: "开始",
     anchor: 'nav button[data-do="s3"]',
   },

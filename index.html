@@ -1,8 +1,15 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"><title>AED-Net · 校园应急调度沙盘</title></head>
-<body><canvas aria-label="校园三维调度沙盘"></canvas><div id="pins"></div><header><strong><svg viewBox="0 0 36 36"><rect width="36" height="36" rx="11" fill="#ff684a"/><path d="M15 7h6v8h8v6h-8v8h-6v-8H7v-6h8z" fill="white"/></svg>AED-Net</strong><select id="campus" aria-label="切换场景"><option>长清校区</option><option>预设 1 · 教学楼与操场</option><option>预设 2 · 老旧社区</option><option>预设 3 · 门禁综合体</option><option>导入本地地图…</option></select><nav></nav><button id="demo" style="margin-left:auto">▶ 30 秒演示</button><button id="tour-help" title="重看三步上手引导">? 教程</button></header><input hidden type="file" accept=".geojson,.json"/><main></main>
+<body><canvas aria-label="校园三维调度沙盘"></canvas><div id="pins"></div><header><strong><svg viewBox="0 0 36 36"><rect width="36" height="36" rx="11" fill="#ff684a"/><path d="M15 7h6v8h8v6h-8v8h-6v-8H7v-6h8z" fill="white"/></svg>AED-Net</strong><select id="campus" aria-label="切换场景"><option>长清校区</option><option>预设 1 · 教学楼与操场</option><option>预设 2 · 老旧社区</option><option>预设 3 · 门禁综合体</option><option>导入本地地图…</option></select><nav></nav><button id="demo" style="margin-left:auto">▶ 30 秒演示</button><button id="tour-help" title="重看三步上手引导">? 教程</button>
+<div class="sound-controls" role="group" aria-label="声音设置">
+  <button id="effects" aria-label="操作音效"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3zM16 9q3 3 0 6M19 5q6 7 0 14"/></svg></button>
+  <button id="music" aria-label="背景音乐"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 17V6l12-3v12M8 10l12-3"/><ellipse cx="5" cy="17" rx="3" ry="2.5"/><ellipse cx="17" cy="15" rx="3" ry="2.5"/></svg></button>
+</div></header><div id="feedback" role="status"></div><input hidden type="file" accept=".geojson,.json"/><main></main>
 <section id="coverage-hud" aria-label="四分钟内可取回 AED 的估算人数" aria-live="polite" aria-atomic="true">
+  <div class="hud-meta"><b id="inventory-state"></b><span id="coverage-period"></span></div>
   <div>当前覆盖 <strong id="covered-people"></strong> / <b id="total-people"></b> 人（<b id="people-pct"></b>）</div>
-  <div>深夜能救 <strong id="night-people"></strong> 人 <small>· 四分钟内取回估算</small></div>
+  <div class="coverage-track" aria-hidden="true"><i></i></div>
+  <div>深夜覆盖 <strong id="night-people"></strong> 人 <small>· 22:30 后仅限 24h 点位</small></div>
+  <small id="coverage-note"></small>
 </section>
 <section id="time"></section><aside><button id="home" title="全景复位">⌂</button><button id="plus" title="放大">＋</button><button id="minus" title="缩小">−</button><button id="expert" title="计算依据与高级验证">计算依据与高级验证　↗</button></aside><script type="module" src="/src/main.ts"></script></body></html>

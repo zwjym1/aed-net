@@ -2882,7 +2882,7 @@ export class DispatchWorkflow {
       remainingWan: roundWan(budget - spendWan),
       operations,
       purchases: buyOps,
-      summary: `预算 ${budget.toFixed(1)} 万元：${actionParts.join("，")}，合计花费 ${spendWan.toFixed(1)} 万元（结余 ${(budget - spendWan).toFixed(1)} 万元），综合覆盖率 ${before.compositeCoveragePct.toFixed(2)}% → ${after.compositeCoveragePct.toFixed(2)}%；覆盖人数 ${before.coveredPeople.toLocaleString("en-US")} → ${after.coveredPeople.toLocaleString("en-US")}（净增 ${signedPeople(after.coveredPeople - before.coveredPeople)} 人），深夜覆盖人数 ${before.lateNightCoveredPeople.toLocaleString("en-US")} → ${after.lateNightCoveredPeople.toLocaleString("en-US")}（${signedPeople(after.lateNightCoveredPeople - before.lateNightCoveredPeople)} 人）。`,
+      summary: `预算 ${budget.toFixed(1)} 万元：${actionParts.join("，")}，合计花费 ${spendWan.toFixed(1)} 万元（结余 ${(budget - spendWan).toFixed(1)} 万元），综合风险加权覆盖率 ${before.compositeCoveragePct.toFixed(2)}% → ${after.compositeCoveragePct.toFixed(2)}%；覆盖人数 ${before.coveredPeople.toLocaleString("en-US")} → ${after.coveredPeople.toLocaleString("en-US")}（净增 ${signedPeople(after.coveredPeople - before.coveredPeople)} 人），深夜覆盖人数 ${before.lateNightCoveredPeople.toLocaleString("en-US")} → ${after.lateNightCoveredPeople.toLocaleString("en-US")}（${signedPeople(after.lateNightCoveredPeople - before.lateNightCoveredPeople)} 人）。`,
     };
   }
 
@@ -3015,8 +3015,8 @@ export class DispatchWorkflow {
       phase1Relocations,
       phase2Procurement,
       summary: achievable
-        ? `目标覆盖 ${target.toFixed(1)}%：最少需 ${selected.length} 台（一期 0 元同档迁移 ${phase1Count} 台${upgradeCount > 0 ? `，二期升级室外立柱 ${upgradeCount} 台` : ""}，新购 ${purchaseCount} 台），总预算 ${totalBudgetWan.toFixed(1)} 万元，达成 ${fullComposite.toFixed(2)}%；覆盖人数 ${before.coveredPeople.toLocaleString("en-US")} → ${after.coveredPeople.toLocaleString("en-US")}（净增 ${signedPeople(after.coveredPeople - before.coveredPeople)} 人），深夜覆盖人数 ${before.lateNightCoveredPeople.toLocaleString("en-US")} → ${after.lateNightCoveredPeople.toLocaleString("en-US")}（${signedPeople(after.lateNightCoveredPeople - before.lateNightCoveredPeople)} 人）。`
-        : `目标覆盖 ${target.toFixed(1)}% 超出当前候选点能力上限：${selected.length} 台（升级 ${upgradeCount} 台，新购 ${purchaseCount} 台，预算 ${totalBudgetWan.toFixed(1)} 万元）最高达成 ${fullComposite.toFixed(2)}%；覆盖人数 ${before.coveredPeople.toLocaleString("en-US")} → ${after.coveredPeople.toLocaleString("en-US")}（净增 ${signedPeople(after.coveredPeople - before.coveredPeople)} 人），深夜覆盖人数 ${before.lateNightCoveredPeople.toLocaleString("en-US")} → ${after.lateNightCoveredPeople.toLocaleString("en-US")}（${signedPeople(after.lateNightCoveredPeople - before.lateNightCoveredPeople)} 人）。`,
+        ? `综合风险加权覆盖率目标 ${target.toFixed(1)}%：当前候选点下启发式找到的达标方案为 ${selected.length} 台（一期 0 元同档迁移 ${phase1Count} 台${upgradeCount > 0 ? `，二期升级室外立柱 ${upgradeCount} 台` : ""}，新购 ${purchaseCount} 台），总预算 ${totalBudgetWan.toFixed(1)} 万元，达成 ${fullComposite.toFixed(2)}%；覆盖人数 ${before.coveredPeople.toLocaleString("en-US")} → ${after.coveredPeople.toLocaleString("en-US")}（净增 ${signedPeople(after.coveredPeople - before.coveredPeople)} 人），深夜覆盖人数 ${before.lateNightCoveredPeople.toLocaleString("en-US")} → ${after.lateNightCoveredPeople.toLocaleString("en-US")}（${signedPeople(after.lateNightCoveredPeople - before.lateNightCoveredPeople)} 人）。`
+        : `综合风险加权覆盖率目标 ${target.toFixed(1)}% 本次未找到达标方案：${selected.length} 台（升级 ${upgradeCount} 台，新购 ${purchaseCount} 台，预算 ${totalBudgetWan.toFixed(1)} 万元）估算达成 ${fullComposite.toFixed(2)}%；覆盖人数 ${before.coveredPeople.toLocaleString("en-US")} → ${after.coveredPeople.toLocaleString("en-US")}（净增 ${signedPeople(after.coveredPeople - before.coveredPeople)} 人），深夜覆盖人数 ${before.lateNightCoveredPeople.toLocaleString("en-US")} → ${after.lateNightCoveredPeople.toLocaleString("en-US")}（${signedPeople(after.lateNightCoveredPeople - before.lateNightCoveredPeople)} 人）。`,
     };
   }
 

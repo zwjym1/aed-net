@@ -67,7 +67,7 @@ test.describe("AED-Net 本地地图导入验收", () => {
 
     // 本地地图同样可进入导出用卡片
     await page.locator('nav button[data-do="s3"]').dispatchEvent("click");
-    await expect(page.locator("main article")).toContainText("急救指引　 /　本地地图");
+    await expect(page.locator("main article")).toContainText("取机规划稿　 /　本地地图");
 
     // 切回内置预设：标记复位、统计按预设重算
     await selectPreset(page, 2, "3 / 3 栋能取回");

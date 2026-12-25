@@ -115,6 +115,34 @@ test.describe("AED-Net 边界与异常验收", () => {
     await expect(page.locator("main")).toContainText("当前为模拟现状，尚未优化。");
   });
 
+  test("WebGL 不可用时：保留覆盖人数等核心统计、基本说明与明确兼容性提示", async ({ page }) => {
+    await openApp(page, { disableWebGL: true });
+    // 核心统计与首屏说明不被渲染器创建失败阻断
+    await expect(page.locator("main h1")).toHaveText("四分钟能取回吗？");
+    await expect(page.locator("#covered-people")).toHaveText("4,800");
+    await expect(page.locator("#total-people")).toHaveText("14,000");
+    await expect(page.locator("#people-pct")).toHaveText("34%");
+    await expect(page.locator("#night-people")).toHaveText("0");
+    await expect(page.locator("main .metric strong")).toHaveText("4");
+    await expect(page.locator("main")).toContainText("46 栋超时");
+    await expect(page.locator("main")).toContainText("当前为示范 4 台");
+    await expect(page.locator("main")).toContainText("四分钟能取回吗？");
+    const notice = page.locator('[data-role="webgl-fallback"]');
+    await expect(notice).toBeVisible();
+    await expect(notice).toContainText("当前浏览器或设备未启用 WebGL");
+    await expect(notice).toContainText("覆盖人数、楼栋统计、方案计算与文字路线仍可正常使用");
+
+    // 切换时段仍实时更新数字，基础说明与导出路径可用
+    await clickPeriod(page, "night");
+    await expect(page.locator("#covered-people")).toHaveText("0");
+    await expect(page.locator("main")).toContainText(
+      "22:30 起普通室内点位关闭，需找 24h 宿管站、岗亭或室外立柱。",
+    );
+    await clickPeriod(page, "morning");
+    await expect(page.locator("#covered-people")).toHaveText("4,800");
+    await expect(page.locator("main")).toContainText("典型盲区");
+  });
+
   test("雨雪天气与 PNG / Markdown 导出", async ({ page }) => {
     await openApp(page);
 
@@ -153,7 +181,8 @@ test.describe("AED-Net 边界与异常验收", () => {
     ]);
     expect(cardMd.suggestedFilename()).toBe("本楼黄金四分钟取机指引卡.md");
     const cardMarkdown = await readDownloadText(cardMd);
-    expect(cardMarkdown).toContain("急救指引");
+    expect(cardMarkdown).toContain("取机规划稿");
+    expect(cardMarkdown).toContain("张贴前须现场核对点位和通行条件");
     expect(cardMarkdown).toContain("本楼黄金四分钟取机指引卡");
     expect(cardMarkdown).toContain("不等电梯");
   });

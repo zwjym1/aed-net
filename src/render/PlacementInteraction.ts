@@ -6,6 +6,7 @@ import type {LivePlacementEvaluation} from '../kernel/reachabilityCache'
 import type {Dispatch} from '../app/dispatchWorkflow'
 import type {liveCoverage} from './LiveCoverage'
 import './placement.css'
+import {audio} from '../ui/dispatchAudio'
 
 const kinds={indoor_public:'▣ 室内壁挂',indoor_24h_staffed:'⌂ 宿管站 24h',outdoor_24h_pillar:'▥ 室外恒温立柱'}
 const fmt=new Intl.NumberFormat('zh-CN')
@@ -51,7 +52,7 @@ export function placementInteraction(g:CampusGraph,d:Dispatch,scene:T.Scene,came
   bubble.hidden=!m
   if(m){
    title.textContent=`${to?byId.get(to)!.label+' · ':''}本台覆盖 ${fmt.format(m.ownCoveredPeople)} 人`
-   gain.textContent=`独自多救 +${fmt.format(m.netAddedPeople)} 人`
+   gain.textContent=`独立覆盖 +${fmt.format(m.netAddedPeople)} 人`
    shared.textContent=`与隔壁重叠 ${Math.round(m.overlapPct)}%`
   }
   if(rings.visible&&index>=0)circle(index,to??sites[index])
@@ -72,7 +73,9 @@ export function placementInteraction(g:CampusGraph,d:Dispatch,scene:T.Scene,came
   const r=pin.getBoundingClientRect(),x=T.MathUtils.clamp(r.left+r.width/2,150,innerWidth-150)
   bubble.style.transform=`translate(${x}px,${r.top<183?r.bottom+8:r.top-78}px) translateX(-50%)`
  }
+ let moveFrame=0
  function release(){
+  cancelAnimationFrame(moveFrame);moveFrame=0
   if(!drag)return
   const {index,pointer,rotate,near}=drag,pin=pins[index]
   drag=undefined;controls.enableRotate=rotate
@@ -84,6 +87,7 @@ export function placementInteraction(g:CampusGraph,d:Dispatch,scene:T.Scene,came
   if(!drag)return
   const {index,to,moved}=drag
   release()
+  if(commit&&moved)audio.play(to?'drop':'invalid')
   if(commit&&to)onMove(sites[index],to)
   else if(moved||!commit){if(rings.visible)circle(index,sites[index]);evaluate(-1)}
  }
@@ -112,15 +116,18 @@ export function placementInteraction(g:CampusGraph,d:Dispatch,scene:T.Scene,came
     labels.append(t.marker)
    }
   }
-  pin.onpointermove=e=>{
-   if(!drag||drag.pointer!==e.pointerId)return
-   const x=e.clientX,y=e.clientY
+  let x=0,y=0
+  function preview(){
+   moveFrame=0
+   if(!drag)return
    if(!drag.moved&&Math.hypot(x-drag.x,y-drag.y)<5)return
-   drag.moved=suppressClick=true;pin.classList.add('dragging')
+   if(!drag.moved){
+    audio.play('lift');drag.moved=suppressClick=true;pin.classList.add('dragging')
+   }
    let nearest:typeof targets[number]|undefined,best=32
    for(const t of drag.near){
     const dist=Math.hypot(x-t.x,y-t.y)
-    t.marker.hidden=dist>145
+    if(t.marker.hidden!==(dist>145))t.marker.hidden=dist>145
     if(dist<best){best=dist;nearest=t}
    }
    const to=nearest?.key??''
@@ -131,7 +138,19 @@ export function placementInteraction(g:CampusGraph,d:Dispatch,scene:T.Scene,came
    }
    pin.style.translate=`${(nearest?.x??x)-drag.x}px ${(nearest?.y??y)-drag.y-18}px`
   }
-  pin.onpointerup=e=>{if(drag?.pointer===e.pointerId)finish(true)}
+  pin.onpointermove=e=>{
+   if(drag?.pointer!==e.pointerId)return
+   x=e.clientX;y=e.clientY
+   if(!moveFrame)moveFrame=requestAnimationFrame(preview)
+  }
+  pin.onpointerup=e=>{
+   if(drag?.pointer!==e.pointerId)return
+   // 松手可能早于下一帧，按最终坐标确认吸附。
+   if(moveFrame||drag.moved){
+    cancelAnimationFrame(moveFrame);x=e.clientX;y=e.clientY;preview()
+   }
+   finish(true)
+  }
   pin.onlostpointercapture=pin.onpointercancel=e=>{if(drag?.pointer===e.pointerId)cancel()}
  }
  return {reset,bind,frame,focusSite:(key:string)=>evaluate(sites.indexOf(key)),dispose(){release();window.removeEventListener('blur',cancel);window.removeEventListener('keydown',escape)}}

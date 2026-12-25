@@ -498,7 +498,7 @@ test.describe("AED-Net 一镜到底三步工作流验收", () => {
       await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
       await expect(bubble).toBeVisible();
       await expect(bubble).toContainText(`本台覆盖 ${fmtPeople(item.focus.ownCoveredPeople)} 人`);
-      await expect(bubble).toContainText(`独自多救 +${fmtPeople(item.focus.netAddedPeople)} 人`);
+      await expect(bubble).toContainText(`独立覆盖 +${fmtPeople(item.focus.netAddedPeople)} 人`);
       await expect(bubble).toContainText(`与隔壁重叠 ${Math.round(item.focus.overlapPct)}%`);
       await expect(page.locator("#covered-people")).toHaveText(fmtPeople(item.coveredPeople));
     }
@@ -563,7 +563,7 @@ test.describe("AED-Net 一镜到底三步工作流验收", () => {
     await expect(bubble).toContainText(
       `${previewKind} · 本台覆盖 ${fmtPeople(preview.focus.ownCoveredPeople)} 人`,
     );
-    await expect(bubble).toContainText(`独自多救 +${fmtPeople(preview.focus.netAddedPeople)} 人`);
+    await expect(bubble).toContainText(`独立覆盖 +${fmtPeople(preview.focus.netAddedPeople)} 人`);
     await expect(bubble).toContainText(`与隔壁重叠 ${Math.round(preview.focus.overlapPct)}%`);
     await expect(page.locator("#coverage-hud")).toContainText(
       `当前覆盖 ${fmtPeople(preview.coveredPeople)} / ${fmtPeople(preview.totalActivePeople)} 人（${Math.round(preview.coveredPeoplePct)}%）`,
@@ -688,7 +688,7 @@ test.describe("AED-Net 一镜到底三步工作流验收", () => {
       `零元挪机 ${budgetRelocations} 台${budgetUpgrades ? ` · 升级室外立柱 ${budgetUpgrades} 台` : ""} · 新购 ${budgetPlan.purchases.length} 台`,
     );
     await expect(page.locator("#plan-result")).toContainText(
-      `综合覆盖率 ${budgetPlan.beforeComposite.toFixed(2)}% → ${budgetPlan.afterComposite.toFixed(2)}%`,
+      `综合风险加权覆盖率 ${budgetPlan.beforeComposite.toFixed(2)}% → ${budgetPlan.afterComposite.toFixed(2)}%`,
     );
     const budgetCosts = await page
       .locator('[data-role="operations"] li')
@@ -738,12 +738,18 @@ test.describe("AED-Net 一镜到底三步工作流验收", () => {
     await expect(goalResult).toContainText(
       `二期 · 分批采购与升级（${target.phase2Procurement.length} 项）`,
     );
-    await expect(goalResult).toContainText(
-      `覆盖人数 ${fmtPeople(target.beforeCoveredPeople)} → ${fmtPeople(target.afterCoveredPeople)} 人`,
-    );
-    await expect(goalResult).toContainText(
-      `深夜覆盖人数 ${fmtPeople(target.beforeNightPeople)} → ${fmtPeople(target.afterNightPeople)} 人`,
-    );
+    const rows = goalResult.locator('.periods tbody tr');
+    await expect(rows.locator('th')).toHaveText(['早八', '午晚', '傍晚', '深夜']);
+    for (const [row, before, after] of [
+      [rows.first(), target.beforeCoveredPeople, target.afterCoveredPeople],
+      [rows.last(), target.beforeNightPeople, target.afterNightPeople],
+    ] as const) {
+      await expect(row.locator('td').nth(0)).toHaveText(fmtPeople(before));
+      await expect(row.locator('td').nth(1)).toHaveText(fmtPeople(after));
+      await expect(row.locator('td').last()).toHaveText(`${(100 * after / 14000).toFixed(2)}%`);
+    }
+    await expect(goalResult).toContainText('综合值不代表各时段人口覆盖率');
+    await expect(goalResult).toContainText('模型估算，40 人粒度');
     await expect(page.locator("#covered-people")).toHaveText(
       fmtPeople(target.afterCoveredPeople),
     );
@@ -831,7 +837,7 @@ test.describe("AED-Net 一镜到底三步工作流验收", () => {
     await expect(page.locator("main h2").first()).toHaveText("后勤立项 · 布点建议单");
     await expect(page.locator("main")).toContainText(/改造后当前时段四分钟内可取回 \d+ 栋/);
     await expect(page.locator("main")).toContainText(
-      `按目标反推（目标 ${target.targetCoveragePct}%）：总台数 ${target.totalDevices} 台，总预算 ${target.totalBudgetWan.toFixed(1)} 万元，达成 ${target.achievedCoveragePct.toFixed(2)}%`,
+      `按目标反推（综合风险加权覆盖率目标 ${target.targetCoveragePct}%）：总台数 ${target.totalDevices} 台，总预算 ${target.totalBudgetWan.toFixed(1)} 万元，达成 ${target.achievedCoveragePct.toFixed(2)}%`,
     );
     for (const key of ["md", "report-png", "card-md", "card-png", "html", "print"]) {
       await expect(page.locator(`main button[data-do="${key}"]`)).toHaveCount(1);
@@ -846,7 +852,7 @@ test.describe("AED-Net 一镜到底三步工作流验收", () => {
     const report = await readDownloadText(reportDownload);
     expect(report).toContain("# 长清校区 · 校园 AED 布点改造建议单");
     expect(report).toContain(
-      `按目标反推（目标 ${target.targetCoveragePct}%）：总台数 ${target.totalDevices} 台，总预算 ${target.totalBudgetWan.toFixed(1)} 万元，达成 ${target.achievedCoveragePct.toFixed(2)}%`,
+      `按目标反推（综合风险加权覆盖率目标 ${target.targetCoveragePct}%）：总台数 ${target.totalDevices} 台，总预算 ${target.totalBudgetWan.toFixed(1)} 万元，达成 ${target.achievedCoveragePct.toFixed(2)}%`,
     );
     expect(report).toContain(
       `| 覆盖人数（主口径时段） | ${fmtPeople(target.beforeCoveredPeople)} 人 | ${fmtPeople(target.afterCoveredPeople)} 人 |`,
@@ -875,13 +881,13 @@ test.describe("AED-Net 一镜到底三步工作流验收", () => {
       "| 2#教学楼 2F 中部教室门口 ↔ 1F 大厅 AED | 课间常规（晴） | 88.2 | 78.7 | 9.5 |",
     );
     expect(report).toContain(
-      "| 11 栋 6F 宿舍门口 ↔ 1F 宿管值班室 | 早八高峰 | 183.9 | 215.8 | 31.9 |",
+      "| 11 栋 6F 宿舍门口 ↔ 1F 宿管值班室 | 早八高峰 | 183.9 | 233.4 | 49.4 |",
     );
     expect(report).not.toContain(
       "| 操场跑道内侧 ↔ 绕东门至最近教学楼大门 ↔ 折返 | 早八高峰 |",
     );
-    expect(report).toContain("| 平均误差 | — | — | — | 20.91 秒 | 平均 14.97% |");
-    expect(report).toContain("平均绝对误差：20.91 秒；平均百分比误差：14.97%。");
+    expect(report).toContain("| 平均误差 | — | — | — | 35.04 秒 | 平均 24.05% |");
+    expect(report).toContain("平均绝对误差：35.04 秒；平均百分比误差：24.05%。");
     expect(report).toContain(
       "额外观察：操场跑道内侧绕东门至最近教学楼折返，实测课间 187.45 秒、早八 255.11 秒，早八已超出 240 秒黄金窗口，用于说明绕围墙带来的超时。",
     );
@@ -913,7 +919,8 @@ test.describe("AED-Net 一镜到底三步工作流验收", () => {
     ]);
     expect(cardMd.suggestedFilename()).toBe("本楼黄金四分钟取机指引卡.md");
     const cardMarkdown = await readDownloadText(cardMd);
-    expect(cardMarkdown).toContain("急救指引");
+    expect(cardMarkdown).toContain("取机规划稿");
+    expect(cardMarkdown).toContain("室内路线与门禁为模拟");
     expect(cardMarkdown).toContain("国家重点实验室 · 本楼黄金四分钟取机指引卡");
     expect(cardMarkdown).toContain("不等电梯");
     expect(cardMarkdown).not.toMatch(PLACEHOLDER);
@@ -1004,7 +1011,7 @@ test.describe("AED-Net 一镜到底三步工作流验收", () => {
     );
     await expect(page.locator("main table.field-validation")).toContainText("平均误差");
     await expect(page.locator("main")).toContainText(
-      "平均绝对误差 20.91 秒 · 平均百分比误差 14.97%",
+      "平均绝对误差 35.04 秒 · 平均百分比误差 24.05%",
     );
     await expect(page.locator("main .field-validation-observation")).toHaveText(
       "额外观察：操场跑道内侧绕东门至最近教学楼折返，实测课间 187.45 秒、早八 255.11 秒，早八已超出 240 秒黄金窗口，用于说明绕围墙带来的超时。",
@@ -1104,7 +1111,7 @@ test.describe("AED-Net 一镜到底三步工作流验收", () => {
   });
 
   test("30 秒演示：启动、阶段推进、自动退出与手动退出均还原原有状态", async ({ page }) => {
-    await openApp(page);
+    await openApp(page, { rafEveryMs: 600_000 });
     await clickStep(page, 2);
     await clickPeriod(page, "meal");
     await expect(page.locator("main h1")).toHaveText("设备怎么摆？");
@@ -1114,47 +1121,54 @@ test.describe("AED-Net 一镜到底三步工作流验收", () => {
     const demo = page.locator("#demo");
     await expect(demo).toHaveText("▶ 30 秒演示");
 
+    // 用可控时钟推进 30 秒演示，避免软件渲染耗时导致阶段被真实时钟跳过
+    await page.clock.install();
+    await page.clock.pauseAt(Date.now() + 1_000);
     await demo.dispatchEvent("click");
     await expect(demo).toHaveClass(/\bon\b/);
     await expect(demo).toContainText(/退出演示 · (30|29) 秒/);
     await expect(page.locator("main")).toContainText("模拟演示 · 不改变台账");
-    await expect(page.locator("main")).toContainText("圈里的人，都能救到吗？");
+    await expect(page.locator("main")).toContainText("圈内都能在四分钟内取回 AED 吗？");
+    await expect(page.locator("main")).toContainText("按人数优化，而非按栋数画圈");
+    await expect(page.locator("main")).toContainText("现状早八覆盖 4,800 人、深夜 0 人");
     expect(await page.locator("main").innerText()).not.toMatch(PLACEHOLDER);
 
-    await expect(page.locator("main")).toContainText("教学区 · 看看重复覆盖", {
-      timeout: 15_000,
-    });
+    await page.clock.runFor(4_600);
+    await expect(page.locator("main")).toContainText("教学区 · 看看重复覆盖");
     await expect(page.locator("#time button.on")).toHaveAttribute("data-do", "morning");
 
-    await expect(page.locator("main")).toContainText("深夜，教学楼锁门了", { timeout: 15_000 });
+    await page.clock.runFor(3_500);
+    await expect(page.locator("main")).toContainText("深夜，教学楼锁门了");
     await expect(page.locator("#time button.on")).toHaveAttribute("data-do", "night");
     await expect(page.locator("body")).toHaveClass(/\bnight\b/);
 
-    await expect(page.locator("main")).toContainText("先移到 24 小时宿管站", {
-      timeout: 15_000,
-    });
+    await page.clock.runFor(3_500);
+    await expect(page.locator("main")).toContainText("先移到 24 小时宿管站");
     expect(await page.locator("#night-people").innerText()).not.toBe("0");
 
-    await expect(page.locator("main")).toContainText("再移到室外立柱", { timeout: 15_000 });
-    await expect(page.locator("main")).toContainText("后勤立项 · 布点建议单", {
-      timeout: 15_000,
-    });
-    await expect(page.locator("main article h2")).toContainText("本楼黄金四分钟取机指引卡", {
-      timeout: 15_000,
-    });
+    await page.clock.runFor(4_000);
+    await expect(page.locator("main")).toContainText("再移到室外立柱");
+
+    await page.clock.runFor(4_200);
+    await expect(page.locator("main")).toContainText("后勤立项 · 布点建议单");
+    // 结果幕固定呈现人数优先主张与前后对比（不增加阶段、不拉长总时长）
+    await expect(page.locator("main")).toContainText("按人数优化，而非按栋数画圈");
+    await expect(page.locator("main")).toContainText(/早八覆盖 4,800 → [\d,]+ 人；深夜覆盖 0 → [\d,]+ 人/);
+
+    await page.clock.runFor(4_700);
+    await expect(page.locator("main article h2")).toContainText("本楼黄金四分钟取机指引卡");
+    await expect(page.locator("main")).toContainText("按人数优化，而非按栋数画圈");
+    await expect(page.locator("main")).toContainText(/早八覆盖 4,800 → [\d,]+ 人；深夜覆盖 0 → [\d,]+ 人/);
     expect(await page.locator("main").innerText()).not.toMatch(PLACEHOLDER);
 
     // 30 秒自动结束：退出演示并恢复进入前的步骤、时段、台账与 HUD
-    await expect(demo).toHaveText("▶ 30 秒演示", { timeout: 15_000 });
+    await page.clock.runFor(6_000);
+    await expect(demo).toHaveText("▶ 30 秒演示");
     await expect(demo).not.toHaveClass(/\bon\b/);
     await expect(page.locator('#time button[data-do="meal"]')).toHaveClass(/\bon\b/);
     await expect(page.locator("body")).not.toHaveClass(/\bnight\b/);
-    await expect.poll(async () => page.locator("main").innerText(), { timeout: 15_000 }).toBe(
-      beforeMain,
-    );
-    await expect.poll(async () => page.locator("#coverage-hud").innerText(), { timeout: 15_000 }).toBe(
-      beforeHud,
-    );
+    await expect.poll(async () => page.locator("main").innerText()).toBe(beforeMain);
+    await expect.poll(async () => page.locator("#coverage-hud").innerText()).toBe(beforeHud);
 
     // 演示不改变原台账：切到第 1 步仍为示范 4 台
     await clickStep(page, 1);

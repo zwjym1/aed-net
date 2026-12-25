@@ -98,7 +98,11 @@ test.describe("AED-Net 一镜到底界面层级与响应式", () => {
     await expect(page.locator("header #demo")).toHaveCount(1);
     const demoScreenBox = await boxOf(demo, "demo");
     const headerBox = await boxOf(page.locator("header"), "header");
-    expect(demoScreenBox.x).toBeGreaterThan(viewport!.width - 320);
+    // 相对关系：演示按钮位于 header 右半区、完整落在 header 内，而非写死像素阈值
+    expect(demoScreenBox.x).toBeGreaterThan(headerBox.x + headerBox.width / 2);
+    expect(demoScreenBox.x + demoScreenBox.width).toBeLessThanOrEqual(
+      headerBox.x + headerBox.width,
+    );
     expect(demoScreenBox.y).toBeGreaterThanOrEqual(headerBox.y);
     expect(demoScreenBox.y + demoScreenBox.height).toBeLessThanOrEqual(
       headerBox.y + headerBox.height,
@@ -109,9 +113,10 @@ test.describe("AED-Net 一镜到底界面层级与响应式", () => {
     await expect(expert).toContainText("计算依据与高级验证");
     await expect(page.locator("aside #expert")).toHaveCount(1);
     const expertBox = await boxOf(expert, "expert");
-    expect(expertBox.x).toBeGreaterThan(viewport!.width - 320);
+    // 相对关系：抽屉入口在视口右下象限、完整可见，而非写死像素阈值
+    expect(expertBox.x).toBeGreaterThan(viewport!.width / 2);
     expect(expertBox.x + expertBox.width).toBeLessThanOrEqual(viewport!.width);
-    expect(expertBox.y).toBeGreaterThan(viewport!.height * 0.55);
+    expect(expertBox.y).toBeGreaterThan(viewport!.height / 2);
     expect(expertBox.y + expertBox.height).toBeLessThanOrEqual(viewport!.height);
 
     // 底部时段条含四时段 + 雨雪开关
@@ -150,6 +155,7 @@ test.describe("AED-Net 一镜到底界面层级与响应式", () => {
     await expect(page.locator("footer")).toHaveCount(0);
     await assertPanelsDisjoint(page);
 
+    const mobileViewport = page.viewportSize()!;
     const header = await boxOf(page.locator("header"), "header");
     const main = await boxOf(page.locator("main"), "main");
     const time = await boxOf(page.locator("#time"), "time");
@@ -162,8 +168,8 @@ test.describe("AED-Net 一镜到底界面层级与响应式", () => {
     ] as Array<[string, Rect]>) {
       expect(rect.x, `${name} 不应超出左边界`).toBeGreaterThanOrEqual(0);
       expect(rect.y, `${name} 不应超出上边界`).toBeGreaterThanOrEqual(0);
-      expect(rect.x + rect.width, `${name} 不应超出右边界`).toBeLessThanOrEqual(391);
-      expect(rect.y + rect.height, `${name} 不应超出下边界`).toBeLessThanOrEqual(845);
+      expect(rect.x + rect.width, `${name} 不应超出右边界`).toBeLessThanOrEqual(mobileViewport.width);
+      expect(rect.y + rect.height, `${name} 不应超出下边界`).toBeLessThanOrEqual(mobileViewport.height);
     }
     expect(main.y, "操作卡不应压住顶栏").toBeGreaterThan(header.y + header.height);
     expect(time.y, "时段条应位于底部且不压住操作卡").toBeGreaterThan(main.y);

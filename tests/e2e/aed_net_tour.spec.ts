@@ -3,9 +3,9 @@ import type { Page } from "@playwright/test";
 import { expect, openApp, test } from "./support";
 
 const SEEN_KEY = "aed-net.onboarding-guide.v1";
-const STEP1 = "看顶部覆盖人数与左侧查盲区：点一栋楼，看真实路线与往返秒数。";
+const STEP1 = "先看四分钟取机覆盖人数，切换时段查盲区。点一栋楼，核对模拟路线与往返秒数。";
 const STEP2 = "第 2 步定方案：0 元挪宿管站，或按目标反推分批升级与采购。";
-const STEP3 = "第 3 步导出用：下载立项建议单与本楼取机卡，直接打印。";
+const STEP3 = "第 3 步导出用：下载建议单和取机卡规划稿，现场核验后再张贴。";
 
 interface Rect {
   left: number;

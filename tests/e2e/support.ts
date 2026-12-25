@@ -40,8 +40,23 @@ export { expect };
 
 export async function openApp(
   page: Page,
-  options: { animate?: boolean; tour?: boolean } = {},
+  options: { animate?: boolean; tour?: boolean; disableWebGL?: boolean; rafEveryMs?: number } = {},
 ): Promise<void> {
+  if (options.disableWebGL) {
+    await page.addInitScript(() => {
+      const original = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (
+        this: HTMLCanvasElement,
+        type: string,
+        ...args: unknown[]
+      ) {
+        if (/^(webgl|webgl2|experimental-webgl)$/i.test(type)) {
+          return null;
+        }
+        return (original as (...params: unknown[]) => unknown).call(this, type, ...args);
+      } as typeof HTMLCanvasElement.prototype.getContext;
+    });
+  }
   if (!options.tour) {
     // 除引导专项用例外，默认标记已看过教程，避免首访遮罩干扰既有工作流用例。
     await page.addInitScript((key) => {
@@ -53,18 +68,18 @@ export async function openApp(
     }, "aed-net.onboarding-guide.v1");
   }
   if (!options.animate) {
-    // 非 3D 渲染专项用例只验证交互与 DOM 口径：把后台 rAF 渲染限到约 2.5fps，
+    // 非 3D 渲染专项用例只验证交互与 DOM 口径：把后台 rAF 渲染限到约 2.5fps（可按用例调低），
     // 避免无头软件光栅化持续占满 CPU 拖慢点击与渲染，真实帧率仍由 campus_real 用例覆盖。
-    await page.addInitScript(() => {
+    await page.addInitScript((intervalMs) => {
       const nativeRaf = window.requestAnimationFrame.bind(window);
       let nextSlot = 0;
       window.requestAnimationFrame = (callback) => {
         const now = performance.now();
         const delay = Math.max(0, nextSlot - now);
-        nextSlot = now + delay + 400;
+        nextSlot = now + delay + intervalMs;
         return window.setTimeout(() => nativeRaf(callback), delay);
       };
-    });
+    }, options.rafEveryMs ?? 400);
   }
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await expect(page.locator("canvas")).toBeVisible();

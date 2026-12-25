@@ -1,7 +1,7 @@
 import {designTokens} from '../ui/designTokens'
 
 // 建议单与取机卡共用屏幕上的文字，按实际字宽换行，长清单不截断。
-export function documentPng(filename:string,text:string){
+export function documentPng(filename:string,text:string,onDownload:()=>void){
  const canvas=document.createElement('canvas')
  canvas.width=1240
  const ctx=canvas.getContext('2d')!,{bg,ink,accent}=designTokens.color
@@ -27,7 +27,7 @@ export function documentPng(filename:string,text:string){
  for(const line of lines){ctx.fillStyle=line.color;ctx.font=line.font;ctx.fillText(line.text,72,line.y)}
  canvas.toBlob(blob=>{
   if(!blob){alert('图片过长，请下载文字版。');return}
-  const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download=filename;link.click()
+  const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download=filename;link.click();onDownload()
   setTimeout(()=>URL.revokeObjectURL(link.href),1000)
  },'image/png')
 }

@@ -20,6 +20,13 @@ export interface FieldObservation {
 /**
  * 线下实地秒表复核记录（同一个人、走楼梯、含 30 秒开箱停顿口径）。
  * 实测值与系统预测值均照实登记，不为了误差好看而调整预测值。
+ *
+ * 模型路线绑定（均取 physicsV2 / realistic_v2、晴天、同人走楼梯、含取机与开箱贴片段）：
+ * - route1：2#教学楼 6F 以下取 2 楼中点锚点（b_1049200422_f2_mid）→ 本楼 1F 大厅室内公共点位
+ *   b_1049200422_f1_mid（indoor_public，白天可用）；课间对应 evening_sport、早八对应 morning_rush。
+ * - route2：6 层宿舍 6F 中点锚点 → 本栋 1F 宿管值班室（indoor_24h_staffed，全天可用，夜间需值班员开门）；
+ *   模型主口径的宿管站候选点为北苑宿舍东区（13号楼）b_1038721049_f1_mid，与 11 号楼同型 6 层宿舍骨架，
+ *   11 号楼 6F→本栋 1F 节点同口径耗时也为 213.31 / 233.36 秒；课间对应 evening_sport、早八对应 morning_rush。
  */
 export const FIELD_VALIDATION_RECORDS: FieldStopwatchRecord[] = [
   {
@@ -43,7 +50,7 @@ export const FIELD_VALIDATION_RECORDS: FieldStopwatchRecord[] = [
     routeLabel: "11 栋 6F 宿舍门口 ↔ 1F 宿管值班室",
     timeSlotLabel: "课间常规（晴）",
     measuredSec: 145.37,
-    predictedSec: 174.33,
+    predictedSec: 213.31,
     note: "测试者有长跑习惯，数值偏快，属体力上限区间；宿管值班室有人值守、门半锁（夜间需值班员开门）。",
   },
   {
@@ -51,7 +58,7 @@ export const FIELD_VALIDATION_RECORDS: FieldStopwatchRecord[] = [
     routeLabel: "11 栋 6F 宿舍门口 ↔ 1F 宿管值班室",
     timeSlotLabel: "早八高峰",
     measuredSec: 183.93,
-    predictedSec: 215.82,
+    predictedSec: 233.36,
     note: "测试者有长跑习惯，数值偏快，属体力上限区间；宿管值班室有人值守、门半锁（夜间需值班员开门）。",
   },
 ];
