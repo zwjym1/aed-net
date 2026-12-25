@@ -1,4 +1,8 @@
 import { MinHeap } from "../core/spatialGraph";
+import { assignBuildingIdentities, isPlaceholderBuildingName } from "./campusNaming";
+
+/** 室外合规桥接硬上限：超过 35m 的连线一律视为伪桥接，不再放宽。 */
+export const MAX_CONNECTOR_LENGTH_M = 35;
 
 /**
  * 校园三层耦合路由图（旁路模块，不改动原有单楼求解内核）。
@@ -34,6 +38,8 @@ export type BuildingCategory =
 
 export type GraphLayer = "outdoor" | "portal" | "indoor" | "vertical";
 
+export type ConnectivityStatus = "connected" | "osm_data_gap";
+
 export interface CampusGraphNode {
   id: string;
   layer: GraphLayer;
@@ -45,7 +51,11 @@ export interface CampusGraphNode {
   kind: string;
   buildingId?: string;
   floor?: number;
+  /** 超出 35m 硬上限仍未连通的边缘点显式标记为 osm_data_gap，不伪造道路。 */
+  connectivityStatus?: ConnectivityStatus;
 }
+
+export type CampusAedFacilityType = "indoor_public" | "indoor_24h_staffed" | "outdoor_24h_pillar";
 
 export interface CampusGraphEdge {
   src: string;
@@ -59,11 +69,20 @@ export interface CampusGraphEdge {
   buildingId?: string;
   floor?: number;
   highway?: string;
+  /**
+   * 补充结构边标记：楼层中部楼梯井与对应走廊用于 realistic_v2 物理标定，
+   * legacy_v1 对照口径继续使用升级前的端部楼梯 + 原走廊骨架，以保持历史基线零漂移。
+   */
+  legacyExcluded?: boolean;
 }
 
 export interface CompiledBuilding {
   id: string;
   name: string;
+  shortName: string;
+  zoneName: string;
+  isPrimaryLandmark: boolean;
+  isAuxiliary: boolean;
   category: BuildingCategory;
   levels: number;
   footprint: { x: number; y: number }[];
@@ -78,6 +97,7 @@ export interface CompiledBuilding {
 export interface CampusAedCandidate {
   nodeId: string;
   kind: "indoor" | "outdoor";
+  facilityType: CampusAedFacilityType;
   label: string;
   buildingId?: string;
   category?: BuildingCategory;
@@ -147,9 +167,9 @@ export interface CampusGraphOptions {
   elevatorTravelSecPerFloor?: number;
   portalDelaySec?: number;
   includeElevators?: boolean;
-  /** 主口径合规桥接最大距离（米），默认 35。 */
+  /** 合规桥接最大距离（米），硬上限 35，不允许放宽。 */
   bridgeMaxDistanceM?: number;
-  /** 连通性目标（最大分量占比 %），默认 99.5；超出主口径时会确定性放宽桥接上限。 */
+  /** 连通性统计目标（最大分量占比 %），仅用于统计展示，不再触发放宽桥接。 */
   bridgeTargetSharePct?: number;
 }
 
@@ -176,6 +196,8 @@ export interface CompiledLeisureZone {
   centroid: { x: number; y: number; lon: number; lat: number };
   areaM2: number;
   nearestNodeId: string;
+  /** 场地投影多边形外环（米制局部坐标），用于人口光点在场地内确定性撒点。 */
+  ring: { x: number; y: number }[];
 }
 
 export interface FrictionConfig {
@@ -542,6 +564,12 @@ interface RawRoad {
 interface RawBuilding {
   id: string;
   name: string;
+  named: boolean;
+  buildingTag: string;
+  shortName: string;
+  zoneName: string;
+  isPrimaryLandmark: boolean;
+  isAuxiliary: boolean;
   category: BuildingCategory;
   levels: number;
   footprint: Vec2[];
@@ -622,8 +650,8 @@ function resolveOptions(
     elevatorTravelSecPerFloor: options.elevatorTravelSecPerFloor ?? 5,
     portalDelaySec: options.portalDelaySec ?? 4,
     includeElevators: options.includeElevators ?? true,
-    bridgeMaxDistanceM: options.bridgeMaxDistanceM ?? 35,
-    bridgeTargetSharePct: options.bridgeTargetSharePct ?? 99.5,
+    bridgeMaxDistanceM: Math.min(MAX_CONNECTOR_LENGTH_M, options.bridgeMaxDistanceM ?? MAX_CONNECTOR_LENGTH_M),
+    bridgeTargetSharePct: options.bridgeTargetSharePct ?? 95.5,
   };
 }
 
@@ -814,9 +842,16 @@ export function buildCampusGraph(
       const osmId = properties.osm_id;
       const id = `b_${osmId ?? buildingSeq}`;
       buildingSeq += 1;
+      const rawName = readString(properties.name).trim();
       rawBuildings.push({
         id,
-        name: readString(properties.name) || `建筑 ${buildingSeq}`,
+        name: rawName || `建筑 ${buildingSeq}`,
+        named: rawName.length > 0 && !isPlaceholderBuildingName(rawName),
+        buildingTag: readString(properties.building).toLowerCase(),
+        shortName: "",
+        zoneName: "",
+        isPrimaryLandmark: false,
+        isAuxiliary: false,
         category,
         levels,
         footprint: bestRing,
@@ -915,6 +950,28 @@ export function buildCampusGraph(
       }
     }
   }
+
+  // 清洗占位名：为核心教学/宿舍/场馆补全分区中文名，标记地标与极小配楼。
+  const identities = assignBuildingIdentities(
+    rawBuildings.map((item) => ({
+      id: item.id,
+      name: item.name,
+      named: item.named,
+      category: item.category,
+      levels: item.levels,
+      areaM2: item.areaM2,
+      centroid: item.centroid,
+      buildingTag: item.buildingTag,
+    })),
+  );
+  rawBuildings.forEach((item, index) => {
+    const identity = identities[index];
+    item.name = identity.name;
+    item.shortName = identity.shortName;
+    item.zoneName = identity.zoneName;
+    item.isPrimaryLandmark = identity.isPrimaryLandmark;
+    item.isAuxiliary = identity.isAuxiliary;
+  });
 
   // ---------- 室外层：道路折线在交点 / 丁字口 / 水体边界切分 ----------
   const segments: RoadSegment[] = [];
@@ -1188,14 +1245,7 @@ export function buildCampusGraph(
     return true;
   };
 
-  const BRIDGE_RELAX_CEILING_M = 400;
-  const bridgeLimitBase = Math.max(0, opts.bridgeMaxDistanceM);
-  const bridgeLimits: number[] = [bridgeLimitBase];
-  let limitCursor = bridgeLimitBase;
-  while (limitCursor < BRIDGE_RELAX_CEILING_M && bridgeLimits.length < 12) {
-    limitCursor = Math.min(BRIDGE_RELAX_CEILING_M, Math.max(limitCursor + 1, Math.ceil(limitCursor * 1.6)));
-    bridgeLimits.push(limitCursor);
-  }
+  const bridgeLimitBase = Math.min(MAX_CONNECTOR_LENGTH_M, Math.max(0, opts.bridgeMaxDistanceM));
   const buildBridgeCandidates = (): {
     compA: number;
     compB: number;
@@ -1205,7 +1255,7 @@ export function buildCampusGraph(
   }[] => {
     const bestByPair = new Map<string, { compA: number; compB: number; aId: string; bId: string; lengthM: number }>();
     const ids = [...outdoorNodeIds].sort();
-    const maxSearch = BRIDGE_RELAX_CEILING_M;
+    const maxSearch = bridgeLimitBase;
     for (let i = 0; i < ids.length; i += 1) {
       const aId = ids[i];
       const a = coordinates.get(aId);
@@ -1290,23 +1340,18 @@ export function buildCampusGraph(
   };
   const targetSharePct = opts.bridgeTargetSharePct;
   let longestAccepted = 0;
-  for (const limit of bridgeLimits) {
-    for (const candidate of bridgeCandidates) {
-      if (candidate.lengthM > limit + 1e-9) continue;
-      const rootA = dsuFind(candidate.compA);
-      const rootB = dsuFind(candidate.compB);
-      if (rootA === rootB) continue;
-      const main = mainComponentRoot();
-      // 只合并“至少一端已在主分量”的分量，避免孤立分量之间形成脱离主网的闭环。
-      if (rootA !== main && rootB !== main) continue;
-      if (dsuFind(candidate.compA) === dsuFind(candidate.compB)) continue;
-      dsuParent[rootB] = rootA;
-      dsuSize[rootA] += dsuSize[rootB];
-      longestAccepted = Math.max(longestAccepted, candidate.lengthM);
-      acceptBridge(candidate, candidate.lengthM > bridgeLimitBase + 1e-9);
-    }
-    const share = (Math.max(0, ...dsuSize) / Math.max(1, totalOutdoorNodes)) * 100;
-    if (share >= targetSharePct - 1e-9) break;
+  for (const candidate of bridgeCandidates) {
+    if (candidate.lengthM > bridgeLimitBase + 1e-9) continue;
+    const rootA = dsuFind(candidate.compA);
+    const rootB = dsuFind(candidate.compB);
+    if (rootA === rootB) continue;
+    const main = mainComponentRoot();
+    // 只合并“至少一端已在主分量”的分量，避免孤立分量之间形成脱离主网的闭环。
+    if (rootA !== main && rootB !== main) continue;
+    dsuParent[rootB] = rootA;
+    dsuSize[rootA] += dsuSize[rootB];
+    longestAccepted = Math.max(longestAccepted, candidate.lengthM);
+    acceptBridge(candidate, false);
   }
   void allBridgeEdges;
   void bridgeRelaxedFlags;
@@ -1326,6 +1371,40 @@ export function buildCampusGraph(
     bridges: bridges.map((bridge) => ({ ...bridge, lengthM: Number(bridge.lengthM.toFixed(2)) })),
   };
 
+  const outdoorConnectivity = computeOutdoorConnectivity(outdoorNodeIds, outdoorEdges);
+  // 最大连通分量外、35m 内又无合规桥接的边缘点：显式标记 osm_data_gap。
+  const mainComponentNodes = new Set<string>();
+  {
+    const localAdj = new Map<string, string[]>();
+    for (const id of outdoorNodeIds) localAdj.set(id, []);
+    for (const edge of outdoorEdges) {
+      localAdj.get(edge.a)?.push(edge.b);
+      localAdj.get(edge.b)?.push(edge.a);
+    }
+    // 由最大连通分量的起点（最小 id）做 BFS。
+    const sorted = [...outdoorNodeIds].sort();
+    const compOf = new Map<string, number>();
+    let largestMembers: string[] = [];
+    for (const start of sorted) {
+      if (compOf.has(start)) continue;
+      const members: string[] = [];
+      const stack = [start];
+      compOf.set(start, members.length);
+      while (stack.length) {
+        const current = stack.pop() as string;
+        members.push(current);
+        for (const next of localAdj.get(current) ?? []) {
+          if (!compOf.has(next)) {
+            compOf.set(next, 0);
+            stack.push(next);
+          }
+        }
+      }
+      if (members.length > largestMembers.length) largestMembers = members;
+    }
+    for (const id of largestMembers) mainComponentNodes.add(id);
+  }
+
   // 室外节点写入节点表
   for (const entry of nodeIndex.all()) {
     if (!outdoorNodeIds.has(entry.id)) {
@@ -1340,10 +1419,9 @@ export function buildCampusGraph(
       lon: entry.lon,
       lat: entry.lat,
       kind: "road_node",
+      connectivityStatus: mainComponentNodes.has(entry.id) ? "connected" : "osm_data_gap",
     });
   }
-
-  const outdoorConnectivity = computeOutdoorConnectivity(outdoorNodeIds, outdoorEdges);
 
   // ---------- 室内层 + 门户层 ----------
   const buildings: CompiledBuilding[] = [];
@@ -1380,7 +1458,7 @@ export function buildCampusGraph(
     axisMid: Vec2;
     halfCorridorM: number;
     groundNodeIds: { a: string; mid: string; b: string };
-    floorNodeId(floor: number, slot: "a" | "mid" | "b"): string;
+    floorNodeId(floor: number, slot: "a" | "mid" | "b" | "ca" | "cb"): string;
   }
 
   const skeletons: BuildingSkeleton[] = [];
@@ -1433,7 +1511,7 @@ export function buildCampusGraph(
     const axisB = toXY(tB, sMid);
     const axisMid = { x: (axisA.x + axisB.x) / 2, y: (axisA.y + axisB.y) / 2 };
     const halfCorridorM = Math.max(0.2, distance(axisA, axisB) / 2);
-    const floorNodeId = (floor: number, slot: "a" | "mid" | "b"): string =>
+    const floorNodeId = (floor: number, slot: "a" | "mid" | "b" | "ca" | "cb"): string =>
       `${building.id}_f${floor}_${slot}`;
     const levels = building.levels;
 
@@ -1513,6 +1591,99 @@ export function buildCampusGraph(
           buildingId: building.id,
           floor,
         });
+      }
+    }
+
+    // 楼层中部楼梯井（真实教学楼 / 宿舍每 30–60m 即有一处疏散楼梯）：
+    // 升级前室内骨架只在建筑两端 `a/b` 设楼梯，导致“1F 大厅有 AED，2F 中部出发却要走完整栋楼长廊到端部楼梯再折返”，
+    // 同楼 2F<->1F 往返被走廊长度重复放大到 240s+。这里在楼层中轴两侧 ±10% 建筑长度（约 8–12m，门厅旁常见楼梯井）
+    // 补建中部楼梯井与连接走廊，小建筑保底 5m 避免零距离瞬移，使同楼垂直取机按实际“中部走廊到最近楼梯井”计权。
+    // 新边标记 legacyExcluded，legacy_v1 历史对照数值保持不变。
+    const axisLength = distance(axisA, axisB);
+    const halfAxisM = axisLength / 2;
+    if (halfAxisM > 0.1) {
+      const maxCoreOffset = halfAxisM * 0.55;
+      const coreOffset = Math.min(
+        maxCoreOffset,
+        Math.max(Math.min(5, maxCoreOffset), Math.min(axisLength * 0.1, maxCoreOffset)),
+      );
+      const coreRatio = coreOffset / halfAxisM;
+      const coreSlots: { slot: "ca" | "cb"; point: Vec2 }[] = [
+        {
+          slot: "ca",
+          point: {
+            x: axisMid.x + (axisA.x - axisMid.x) * coreRatio,
+            y: axisMid.y + (axisA.y - axisMid.y) * coreRatio,
+          },
+        },
+        {
+          slot: "cb",
+          point: {
+            x: axisMid.x + (axisB.x - axisMid.x) * coreRatio,
+            y: axisMid.y + (axisB.y - axisMid.y) * coreRatio,
+          },
+        },
+      ];
+      for (let floor = 1; floor <= levels; floor += 1) {
+        const z = (floor - 1) * opts.floorHeightM;
+        for (const core of coreSlots) {
+          const nodeId = floorNodeId(floor, core.slot);
+          const { lon, lat } = projector.toLonLat(core.point.x, core.point.y);
+          addNode({
+            id: nodeId,
+            layer: "indoor",
+            x: core.point.x,
+            y: core.point.y,
+            z,
+            lon,
+            lat,
+            kind: "corridor_core",
+            buildingId: building.id,
+            floor,
+          });
+          addBidirectional(
+            edges,
+            adjacency,
+            floorNodeId(floor, "mid"),
+            nodeId,
+            coreOffset / opts.walkSpeedMps,
+            coreOffset,
+            "corridor",
+            "indoor",
+            false,
+            { buildingId: building.id, floor, legacyExcluded: true },
+          );
+        }
+      }
+      for (let floor = 1; floor < levels; floor += 1) {
+        for (const core of coreSlots) {
+          const lower = floorNodeId(floor, core.slot);
+          const upper = floorNodeId(floor + 1, core.slot);
+          addEdge(edges, adjacency, {
+            src: lower,
+            dst: upper,
+            costSec: opts.stairUpSecPerFloor,
+            lengthM: opts.floorHeightM,
+            kind: "stair_up",
+            layer: "vertical",
+            exposed: false,
+            buildingId: building.id,
+            floor,
+            legacyExcluded: true,
+          });
+          addEdge(edges, adjacency, {
+            src: upper,
+            dst: lower,
+            costSec: opts.stairDownSecPerFloor,
+            lengthM: opts.floorHeightM,
+            kind: "stair_down",
+            layer: "vertical",
+            exposed: false,
+            buildingId: building.id,
+            floor,
+            legacyExcluded: true,
+          });
+        }
       }
     }
 
@@ -1687,6 +1858,10 @@ export function buildCampusGraph(
     buildings.push({
       id: building.id,
       name: building.name,
+      shortName: building.shortName,
+      zoneName: building.zoneName,
+      isPrimaryLandmark: building.isPrimaryLandmark,
+      isAuxiliary: building.isAuxiliary,
       category: building.category,
       levels: building.levels,
       footprint: building.footprint,
@@ -1713,6 +1888,7 @@ export function buildCampusGraph(
         addCandidate({
           nodeId: lobbyNodeId,
           kind: "indoor",
+          facilityType: "indoor_public",
           label: `${building.name} · 1F 大厅`,
           buildingId: building.id,
           category: building.category,
@@ -1763,19 +1939,21 @@ export function buildCampusGraph(
       },
       areaM2: leisure.areaM2,
       nearestNodeId: nodeId,
+      ring: leisure.ring.map((p) => ({ x: p.x, y: p.y })),
     });
     addCandidate({
       nodeId,
       kind: "outdoor",
+      facilityType: "outdoor_24h_pillar",
       label: `24h 室外立柱 · ${leisure.name}`,
       lon: node.lon,
       lat: node.lat,
     });
   }
 
-  // 宿舍群按 400m 网格聚类，取每簇中心最近的室外节点
+  // 宿舍群按 400m 网格聚类，取每簇中心最近的室外节点；同时从宿舍一楼宿管值班室生成 24h 室内候选。
   const dormBuildings = buildings.filter((b) => b.category === "dormitory");
-  const dormCells = new Map<string, { x: number; y: number; count: number }>();
+  const dormCells = new Map<string, { x: number; y: number; count: number; members: CompiledBuilding[] }>();
   for (const dorm of dormBuildings) {
     const cellX = Math.floor(dorm.centroid.x / 400);
     const cellY = Math.floor(dorm.centroid.y / 400);
@@ -1785,8 +1963,9 @@ export function buildCampusGraph(
       prev.x += dorm.centroid.x;
       prev.y += dorm.centroid.y;
       prev.count += 1;
+      prev.members.push(dorm);
     } else {
-      dormCells.set(key, { x: dorm.centroid.x, y: dorm.centroid.y, count: 1 });
+      dormCells.set(key, { x: dorm.centroid.x, y: dorm.centroid.y, count: 1, members: [dorm] });
     }
   }
   const dormClusters = [...dormCells.entries()]
@@ -1795,26 +1974,44 @@ export function buildCampusGraph(
       x: value.x / value.count,
       y: value.y / value.count,
       count: value.count,
+      members: value.members,
     }))
     .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
   let dormClusterSeq = 0;
   for (const cluster of dormClusters) {
-    const nodeId = nearestOutdoorNode({ x: cluster.x, y: cluster.y });
-    if (!nodeId) {
-      continue;
-    }
-    const node = nodes.get(nodeId);
-    if (!node) {
-      continue;
-    }
     dormClusterSeq += 1;
-    addCandidate({
-      nodeId,
-      kind: "outdoor",
-      label: `24h 室外立柱 · 宿舍群${dormClusterSeq}中心广场`,
-      lon: node.lon,
-      lat: node.lat,
-    });
+    const nodeId = nearestOutdoorNode({ x: cluster.x, y: cluster.y });
+    const node = nodeId ? nodes.get(nodeId) : undefined;
+    if (nodeId && node) {
+      addCandidate({
+        nodeId,
+        kind: "outdoor",
+        facilityType: "outdoor_24h_pillar",
+        label: `24h 室外立柱 · 宿舍群${dormClusterSeq}中心广场`,
+        lon: node.lon,
+        lat: node.lat,
+      });
+    }
+    const representative = [...cluster.members].sort(
+      (a, b) =>
+        Math.hypot(a.centroid.x - cluster.x, a.centroid.y - cluster.y) -
+          Math.hypot(b.centroid.x - cluster.x, b.centroid.y - cluster.y) ||
+        b.areaM2 - a.areaM2 ||
+        a.id.localeCompare(b.id),
+    )[0];
+    const lobby = representative ? nodes.get(representative.lobbyNodeId) : undefined;
+    if (representative && lobby && !candidateSeen.has(lobby.id)) {
+      addCandidate({
+        nodeId: lobby.id,
+        kind: "indoor",
+        facilityType: "indoor_24h_staffed",
+        label: `24h 宿管值班室 · 宿舍群${dormClusterSeq}（${representative.shortName}）`,
+        buildingId: representative.id,
+        category: "dormitory",
+        lon: lobby.lon,
+        lat: lobby.lat,
+      });
+    }
   }
 
   const zoneGroups: { category: BuildingCategory; label: string }[] = [
@@ -1844,9 +2041,41 @@ export function buildCampusGraph(
     addCandidate({
       nodeId,
       kind: "outdoor",
+      facilityType: "outdoor_24h_pillar",
       label: `24h 室外立柱 · ${group.label}`,
       lon: node.lon,
       lat: node.lat,
+    });
+  }
+
+  // 校门岗亭 24h 壁挂：由校园路网四至边界端点自动生成（不伪造额外道路）。
+  const connectedOutdoor = [...mainComponentNodes].sort();
+  const gateSpecs: { key: string; label: string; score: (node: CampusGraphNode) => number }[] = [
+    { key: "east", label: "东校门", score: (n) => n.x },
+    { key: "west", label: "西校门", score: (n) => -n.x },
+    { key: "north", label: "北校门", score: (n) => n.y },
+    { key: "south", label: "南校门", score: (n) => -n.y },
+  ];
+  for (const gate of gateSpecs) {
+    let best: CampusGraphNode | undefined;
+    let bestScore = -Infinity;
+    for (const id of connectedOutdoor) {
+      const node = nodes.get(id);
+      if (!node) continue;
+      const score = gate.score(node);
+      if (score > bestScore) {
+        bestScore = score;
+        best = node;
+      }
+    }
+    if (!best || candidateSeen.has(best.id)) continue;
+    addCandidate({
+      nodeId: best.id,
+      kind: "indoor",
+      facilityType: "indoor_24h_staffed",
+      label: `24h 校门岗亭 · ${gate.label}`,
+      lon: best.lon,
+      lat: best.lat,
     });
   }
 

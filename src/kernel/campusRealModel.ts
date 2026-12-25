@@ -446,9 +446,11 @@ export function createCampusRealModel(
     const variantCache = new Map<VariantKey, Map<string, CandidateDistances>>();
     for (const variant of variantFrictions) {
       const cache = new Map<string, CandidateDistances>();
-      // legacy_v1 对照口径：桥接边不进入 legacy 路网，确保历史基线数值零漂移。
+      // legacy_v1 对照口径：桥接边与中部楼梯井补建边不进入 legacy 路网，确保历史基线数值零漂移。
       const costOf = (edge: CampusGraphEdge): number =>
-        edge.kind === "connector_footway" ? Infinity : campusEdgeCost(edge, variant.friction);
+        edge.kind === "connector_footway" || edge.legacyExcluded
+          ? Infinity
+          : campusEdgeCost(edge, variant.friction);
       for (const candidate of graph.candidates) {
         const forward = dijkstraCampus(graph, candidate.nodeId, costOf);
         const reverse = dijkstraCampus(
@@ -487,6 +489,10 @@ export function createCampusRealModel(
       });
       const returnCostOriginal = new Map<CampusGraphEdge, number>();
       for (const edge of graph.edges) {
+        if (edge.kind === "elevator") {
+          returnCostOriginal.set(edge, Infinity);
+          continue;
+        }
         const input = campusEdgeToPhysicsInput(
           graph,
           edge,
@@ -502,6 +508,10 @@ export function createCampusRealModel(
       const outboundCostReversed = new Map<CampusGraphEdge, number>();
       for (const bucket of reversedAdjacency.values()) {
         for (const edge of bucket) {
+          if (edge.kind === "elevator") {
+            outboundCostReversed.set(edge, Infinity);
+            continue;
+          }
           const input = campusEdgeToPhysicsInput(
             graph,
             edge,
@@ -817,7 +827,7 @@ function shortestPathWithPredecessors(
     return null;
   }
   const costOf = (edge: CampusGraphEdge): number =>
-    ignoreConnectors && edge.kind === "connector_footway"
+    ignoreConnectors && (edge.kind === "connector_footway" || edge.legacyExcluded)
       ? Infinity
       : campusEdgeCost(edge, { weather: "clear", stairCongestionFactor: 1, stairSlipFactor: 1 });
   const dist = new Map<string, number>();

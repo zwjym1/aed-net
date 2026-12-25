@@ -7,6 +7,7 @@ import {
   dijkstraCampus,
   type BuildingCategory,
   type CampusAedCandidate,
+  type CampusAedFacilityType,
   type CampusGraph,
   type CampusGraphEdge,
   type FrictionConfig,
@@ -141,6 +142,8 @@ export interface SpatiotemporalOptions {
   physicsWeather?: WeatherCondition;
   /** 决策偏好时段：该时段权重上浮（×2.5），其余时段下调（×0.75），用于“优先照顾”方案求解。 */
   focusPeriod?: PeriodId;
+  /** 可选候选点子集（预算/达标反推模式仅允许 24h 值守点与室外立柱入池）。 */
+  candidateNodeIds?: readonly string[];
 }
 
 export interface DemandPoint {
@@ -237,16 +240,34 @@ interface SpatiotemporalProblem {
   deterministicDelayQuantile: 0.5 | 0.75;
 }
 
-/** 深夜静默期：教学楼 / 体育馆等室内 AED 因门禁关闭可用率归零，仅室外 24h 立柱可用。 */
+/** 三类高校真实设施：室内公共壁挂 / 24h 值守室内壁挂 / 室外 24h 恒温立柱。 */
+export function facilityTypeOf(candidate: CampusAedCandidate): CampusAedFacilityType {
+  if (candidate.facilityType) return candidate.facilityType;
+  return candidate.kind === "outdoor" ? "outdoor_24h_pillar" : "indoor_public";
+}
+
+/** 单台设备造价（万元）：室内壁挂 1.8 万；室外 24h 立柱 3.2 万；挪机 0 万。 */
+export const FACILITY_COST_WAN: Record<CampusAedFacilityType, number> = {
+  indoor_public: 1.8,
+  indoor_24h_staffed: 1.8,
+  outdoor_24h_pillar: 3.2,
+};
+
+export const RELOCATE_COST_WAN = 0;
+
+/**
+ * 深夜静默期（22:30 后）：
+ * - indoor_public（教学 / 办公楼室内壁挂）锁门不可用；
+ * - indoor_24h_staffed（宿舍一楼宿管值班室 / 校门岗亭）全天可用；
+ * - outdoor_24h_pillar 全天可用。
+ */
 export function isCandidateAvailable(
   candidate: CampusAedCandidate,
   periodId: PeriodId,
 ): boolean {
-  if (candidate.kind === "outdoor") {
-    return true;
-  }
-  if (periodId === "night") {
-    return false;
+  const facility = facilityTypeOf(candidate);
+  if (facility === "indoor_public") {
+    return periodId !== "night";
   }
   return true;
 }
@@ -405,11 +426,14 @@ function buildProblem(graph: CampusGraph, options: SpatiotemporalOptions = {}): 
   const deterministicDelayQuantile = options.deterministicDelayQuantile ?? 0.5;
   const periods = CAMPUS_PERIODS;
   const demands = buildDemandPoints(graph);
+  const allowed = options.candidateNodeIds ? new Set(options.candidateNodeIds) : null;
+  const candidates = allowed
+    ? graph.candidates.filter((candidate) => allowed.has(candidate.nodeId))
+    : graph.candidates;
   const candidateById = new Map<string, CampusAedCandidate>();
-  for (const candidate of graph.candidates) {
+  for (const candidate of candidates) {
     candidateById.set(candidate.nodeId, candidate);
   }
-  const candidates = graph.candidates;
   const anchorIds = [...new Set(demands.map((d) => d.anchorNodeId))];
   const reversedAdjacency = buildReversedAdjacency(graph);
 
@@ -441,7 +465,9 @@ function buildProblem(graph: CampusGraph, options: SpatiotemporalOptions = {}): 
       const cache = new Map<string, CandidateDistances>();
       // legacy_v1 为升级前对照口径：新补建的合规桥接边不进入 legacy 路网，确保历史数值零漂移。
       const costOf = (edge: CampusGraphEdge): number =>
-        edge.kind === "connector_footway" ? Infinity : campusEdgeCost(edge, variant.friction);
+        edge.kind === "connector_footway" || edge.legacyExcluded
+          ? Infinity
+          : campusEdgeCost(edge, variant.friction);
       for (const candidate of candidates) {
         const forward = dijkstraCampus(graph, candidate.nodeId, costOf);
         const reverse = dijkstraCampus(
@@ -472,6 +498,11 @@ function buildProblem(graph: CampusGraph, options: SpatiotemporalOptions = {}): 
       });
       const returnCostOriginal = new Map<CampusGraphEdge, number>();
       for (const edge of graph.edges) {
+        // 急救路径严禁等电梯：所有 realistic_v2 求解与楼梯口径统一，电梯边不参与最短路。
+        if (edge.kind === "elevator") {
+          returnCostOriginal.set(edge, Infinity);
+          continue;
+        }
         const input = campusEdgeToPhysicsInput(
           graph,
           edge,
@@ -487,6 +518,10 @@ function buildProblem(graph: CampusGraph, options: SpatiotemporalOptions = {}): 
       const outboundCostReversed = new Map<CampusGraphEdge, number>();
       for (const bucket of reversedAdjacency.values()) {
         for (const edge of bucket) {
+          if (edge.kind === "elevator") {
+            outboundCostReversed.set(edge, Infinity);
+            continue;
+          }
           const input = campusEdgeToPhysicsInput(
             graph,
             edge,
@@ -537,6 +572,15 @@ function buildProblem(graph: CampusGraph, options: SpatiotemporalOptions = {}): 
     physicsProfile === "realistic_v2"
       ? deterministicOperationSec("outdoor_24h", deterministicDelayQuantile).totalSec
       : prepSec;
+  const staffedOpTotal =
+    physicsProfile === "realistic_v2"
+      ? deterministicOperationSec("reception_staffed", deterministicDelayQuantile).totalSec
+      : prepSec;
+  const opSecForFacility = (facility: CampusAedFacilityType): number => {
+    if (facility === "outdoor_24h_pillar") return outdoorOpTotal;
+    if (facility === "indoor_24h_staffed") return staffedOpTotal;
+    return indoorOpTotal;
+  };
 
   for (const period of periods) {
     const useMorningVariant = period.stairCongestionFactor !== 1;
@@ -583,9 +627,7 @@ function buildProblem(graph: CampusGraph, options: SpatiotemporalOptions = {}): 
         const reverse = dist?.reverseToAnchor.get(demand.anchorNodeId) ?? Infinity;
         const opSec =
           physicsProfile === "realistic_v2"
-            ? candidate.kind === "outdoor"
-              ? outdoorOpTotal
-              : indoorOpTotal
+            ? opSecForFacility(facilityTypeOf(candidate))
             : prepSec;
         const roundtrip =
           Number.isFinite(forward) && Number.isFinite(reverse)
@@ -637,7 +679,7 @@ function evaluateSelection(
   >();
   for (const period of problem.periods) {
     const available = new Set<string>();
-    for (const candidate of problem.graph.candidates) {
+    for (const candidate of problem.candidateById.values()) {
       if (isCandidateAvailable(candidate, period.id)) {
         available.add(candidate.nodeId);
       }
@@ -803,6 +845,40 @@ export function solveCampusSpatiotemporalMclp(
     robustPlan,
     marginalCurve,
     elevatorTrap,
+  };
+}
+
+/** 预算 / 目标反推模式复用的覆盖评估上下文（复用同一 Greedy + 2-opt 内核与覆盖矩阵）。 */
+export interface CampusCoverageContext {
+  periods: readonly TimePeriod[];
+  tGoldenSec: number;
+  candidateById: Map<string, CampusAedCandidate>;
+  evaluate(selectedNodeIds: readonly string[]): SpatiotemporalEvaluation;
+  solveK(budgetK: number): SpatiotemporalEvaluation & { selectedNodeIds: string[] };
+}
+
+export function createCampusCoverageContext(
+  graph: CampusGraph,
+  options: SpatiotemporalOptions = {},
+): CampusCoverageContext {
+  const problem = buildProblem(graph, options);
+  return {
+    periods: problem.periods,
+    tGoldenSec: problem.tGoldenSec,
+    candidateById: problem.candidateById,
+    evaluate(selectedNodeIds: readonly string[]): SpatiotemporalEvaluation {
+      return evaluateSelection(problem, selectedNodeIds);
+    },
+    solveK(budgetK: number): SpatiotemporalEvaluation & { selectedNodeIds: string[] } {
+      const solution = solveMclpGreedy2Opt(
+        problem.preset,
+        problem.matrix,
+        problem.tGoldenSec,
+        budgetK,
+      );
+      const evaluation = evaluateSelection(problem, solution.selectedNodeIds);
+      return { ...evaluation, selectedNodeIds: solution.selectedNodeIds };
+    },
   };
 }
 

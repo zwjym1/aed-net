@@ -81,7 +81,9 @@ console.log(
 console.log("--- 三层耦合图概览 ---");
 console.log(`建筑总层数(参数化骨架): ${levels}`);
 console.log(`OSM 入口门户: ${portalFromOsm} / 投影默认正门: ${portalProjected}`);
-console.log(`AED 候选点: 室内 ${indoorCandidates} + 室外 24h 立柱 ${outdoorCandidates} = ${graph.candidates.length}`);
+const staffedCandidates = graph.candidates.filter((c) => c.facilityType === "indoor_24h_staffed").length;
+const publicCandidates = graph.candidates.filter((c) => c.facilityType === "indoor_public").length;
+console.log(`AED 候选点: 室内公共壁挂 ${publicCandidates} + 室内 24h 值守点 ${staffedCandidates} + 室外 24h 立柱 ${outdoorCandidates} = ${graph.candidates.length}`);
 console.log("--- DEM 高程分布 ---");
 const quantile = (values: number[], p: number): number => {
   if (values.length === 0) return 0;
@@ -108,11 +110,19 @@ console.log(
   `高程基准 ${elevationArtifact.datumElevationM.toFixed(2)} m | 清洗后高差跨度 ${elevationArtifact.elevationSpanM.toFixed(2)} m`,
 );
 
+const connectorEdges = graph.edges.filter((edge) => edge.kind === "connector_footway");
+const overlongEdges = connectorEdges.filter((edge) => edge.lengthM > 35 + 1e-6);
+const gapNodes = [...graph.nodes.values()].filter((node) => node.connectivityStatus === "osm_data_gap").length;
+console.log(
+  `--- 桥接硬上限与数据缺口 ---\n主连通率 ${connectivity.largestComponentSharePct.toFixed(2)}% | connector_footway ${connectorEdges.length} 条有向 | 超 35m 伪边 ${overlongEdges.length} 条 | osm_data_gap 边缘点 ${gapNodes} 个`,
+);
+
 const gateOk =
-  connectivity.componentCount <= 30 &&
-  connectivity.largestComponentSharePct >= 99.5 &&
-  connectivity.nodeCount >= 1800;
-console.log(`连通性门禁: ${gateOk ? "PASS" : "FAIL"}（阈值: 最大分量 ≥ 99.5%）`);
+  connectivity.nodeCount >= 1800 &&
+  connectivity.largestComponentSharePct >= 95.5 &&
+  overlongEdges.length === 0 &&
+  connectorEdges.every((edge) => edge.lengthM <= 35 + 1e-6);
+console.log(`连通性门禁: ${gateOk ? "PASS" : "FAIL"}（阈值: 主连通率 ≥ 95.5% 且零超长伪边）`);
 if (!gateOk) {
   process.exitCode = 1;
 }

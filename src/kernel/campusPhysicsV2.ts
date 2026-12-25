@@ -146,7 +146,12 @@ export function campusEdgeToPhysicsInput(
   } else if (kind === "portal_door") {
     if (category === "canteen") input.spaceType = "canteen_entrance";
   }
-  void graph;
+  if (kind === "elevator") {
+    const floorHeightM = graph.options.floorHeightM || 3.5;
+    input.elevatorFloors = Math.max(1, Math.round(Math.abs(input.deltaElevationM) / floorHeightM));
+    input.elevatorWaitSec = graph.options.elevatorWaitSec;
+    input.elevatorTravelSecPerFloor = graph.options.elevatorTravelSecPerFloor;
+  }
   return input;
 }
 

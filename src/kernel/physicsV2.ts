@@ -48,6 +48,12 @@ export interface PhysicsEdgeInput {
   spaceType?: CampusSpaceType;
   /** 可选：所属建筑用途，用于区分教学楼楼梯/宿舍楼梯/食堂门洞。 */
   buildingCategory?: BuildingCategory | "other";
+  /** 可选：电梯期望等待时间（秒）；默认 67.5s（校园选项为 45–90s 区间中值）。 */
+  elevatorWaitSec?: number;
+  /** 可选：电梯每层运行时间（秒）；默认 5s。 */
+  elevatorTravelSecPerFloor?: number;
+  /** 可选：本次电梯行程跨越层数；缺省按 3.5m/层从高差估算。 */
+  elevatorFloors?: number;
 }
 
 export interface SegmentPhysicsTelemetry {
@@ -466,10 +472,18 @@ export function computeEdgePhysicsStep(
   let queueDelaySec = 0;
 
   if (edge.kind === "elevator") {
+    // 电梯不是瞬移：必须计入候梯时间（45–90s，默认 67.5s）与逐层运行时间（5s/层）。
+    // 升级前只按 1.0m/s 提升高度计（单层 3.5s），会让 2F 同楼取机被误算成 37s，与楼梯口径严重分裂。
     const vertical = Math.abs(edge.deltaElevationM);
-    const travel = vertical > 0 ? vertical / 1.0 : edge.lengthM / 1.0;
-    bodySpeed = travel > 0 ? 1.0 : 0;
-    durationSec = travel;
+    const floors = Math.max(
+      1,
+      edge.elevatorFloors ?? Math.max(1, Math.round((vertical > 0 ? vertical : edge.lengthM) / 3.5)),
+    );
+    const waitSec = Math.max(0, edge.elevatorWaitSec ?? 67.5);
+    const perFloorSec = Math.max(0, edge.elevatorTravelSecPerFloor ?? 5);
+    durationSec = waitSec + perFloorSec * floors;
+    const travelDist = vertical > 0 ? vertical : edge.lengthM;
+    bodySpeed = durationSec > 0 ? travelDist / durationSec : 0;
   } else if (isStairEdge(edge)) {
     const vertical = Math.abs(edge.deltaElevationM);
     if (vertical <= 1e-6) {
