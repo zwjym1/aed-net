@@ -6,7 +6,8 @@ import type {LivePlacementEvaluation} from './kernel/reachabilityCache'
 import {CAMPUS_PERIODS,FACILITY_COST_WAN,type PeriodId} from './kernel/spatiotemporalMclp'
 import {documentPng} from './export/documentPng'
 import {changqingCampus} from './data/changqingCampus'
-import {Dispatch,type BudgetPlanResult,type FacilityOperation,type GoalSeekResult,type PlanFocus} from './app/dispatchWorkflow'
+import {Dispatch,facilityActionLabel,type BudgetPlanResult,type FacilityOperation,type GoalSeekResult,type PlanFocus} from './app/dispatchWorkflow'
+import {FIELD_VALIDATION_RECORDS} from './data/fieldValidation'
 import {sandtable} from './render/Sandtable'
 
 const $=(s:string)=>document.querySelector<HTMLElement>(s)!,menu=$('#campus') as HTMLSelectElement,file=$('input') as HTMLInputElement
@@ -71,13 +72,16 @@ function card(){
  return `<article><small>${meta}</small><h2>${title.slice(2)}</h2><b>${help}</b><h4>${day.slice(3)}</h4>${dayRoute}<h4>${night.slice(3)}</h4>${nightRoute}<hr><small class="card-note">${note}</small></article>`
 }
 function siteAction(key:string){
- if(budgetPlan){const op=budgetPlan.operations.find(o=>o.nodeId===key);return op?.action==='buy'?'新增':op?.action==='relocate'?'迁入':'保留'}
- if(goalPlan){if(goalPlan.phase2Procurement.some(i=>i.nodeId===key))return '新增';return goalPlan.phase1Relocations.find(o=>o.nodeId===key)?.action==='keep'?'保留':'迁入'}
+ if(budgetPlan){const op=budgetPlan.operations.find(o=>o.nodeId===key);return op?.action==='buy'?'新增':op?.action==='relocate'||op?.action==='upgrade'?'迁入':'保留'}
+ if(goalPlan){const item=goalPlan.phase2Procurement.find(i=>i.nodeId===key);if(item)return item.action==='buy'?'新增':'升级';return goalPlan.phase1Relocations.find(o=>o.nodeId===key)?.action==='keep'?'保留':'迁入'}
  return d.base.includes(key)?'保留':'迁入'
 }
 function relocatedOut(){
- if(budgetPlan)return budgetPlan.operations.filter(o=>o.action==='relocate'&&o.fromNodeId).map(o=>name(o.fromNodeId!))
- if(goalPlan)return goalPlan.phase1Relocations.filter(o=>o.action==='relocate'&&o.fromNodeId).map(o=>name(o.fromNodeId!))
+ if(budgetPlan)return [...new Set(budgetPlan.operations.filter(o=>(o.action==='relocate'||o.action==='upgrade')&&o.fromNodeId).map(o=>name(o.fromNodeId!)))]
+ if(goalPlan){
+  const froms=[...goalPlan.phase1Relocations,...goalPlan.phase2Procurement].filter(o=>(o.action==='relocate'||o.action==='upgrade')&&o.fromNodeId).map(o=>name(o.fromNodeId!))
+  return [...new Set(froms)]
+ }
  return d.base.filter(k=>!d.sites.includes(k)).map(name)
 }
 const people=(v:number)=>v.toLocaleString('en-US')
@@ -96,8 +100,9 @@ function onMove(from:string,to:string){
 function peopleMetrics(plan:BudgetPlanResult|GoalSeekResult){
  const {before,after}=plan
  const moves=(plan.mode==='budget'?plan.operations:plan.phase1Relocations).filter(o=>o.action==='relocate').length
+ const upgrades=plan.mode==='budget'?plan.operations.filter(o=>o.action==='upgrade').length:plan.phase2Procurement.filter(i=>i.action==='upgrade').length
  const nightGain=after.lateNightCoveredPeople-before.lateNightCoveredPeople
- const action=plan.mode==='budget'&&!plan.purchases.length?`0 元挪动 ${moves} 台`:'实施整套方案'
+ const action=plan.mode==='budget'&&!plan.purchases.length&&!upgrades?`0 元挪动 ${moves} 台`:'实施整套方案'
  const period=periodNames[CAMPUS_PERIODS.findIndex(t=>t.id===after.currentPeriodId)]
  const delta=after.coveredPeople-before.coveredPeople
  return `<div data-role="people-metrics"><b>${action}，深夜${nightGain===0?'覆盖人数不变':`${nightGain>0?'多':'少'}覆盖 ${people(Math.abs(nightGain))} 人`}</b><div class="gain">${period} · ${delta<0?'净减':'净增'} <strong>${people(Math.abs(delta))}</strong> 人</div>覆盖人数 ${people(before.coveredPeople)} → ${people(after.coveredPeople)} 人<br>深夜覆盖人数 ${people(before.lateNightCoveredPeople)} → ${people(after.lateNightCoveredPeople)} 人（${signedPeople(after.lateNightCoveredPeople-before.lateNightCoveredPeople)} 人）<br><small>覆盖栋数 ${before.coveredBuildings}/${before.totalBuildings} → ${after.coveredBuildings}/${after.totalBuildings}</small></div>`
@@ -106,37 +111,77 @@ function planHeadline(){
  if(!done)return '现状评估，尚未生成改造方案。'
  if(budgetPlan){
   const rel=budgetPlan.operations.filter(o=>o.action==='relocate').length
+  const up=budgetPlan.operations.filter(o=>o.action==='upgrade').length
   const buy=budgetPlan.purchases.length
-  return `按预算方案（总预算 ${budgetPlan.budgetWan.toFixed(1)} 万元）：总台数 ${budgetPlan.totalDevices} 台，零元挪机 ${rel} 台，新购 ${buy} 台，合计花费 ${budgetPlan.spendWan.toFixed(1)} 万元，结余 ${budgetPlan.remainingWan.toFixed(1)} 万元。优先目标：${FOCUS_LABEL[focus]}`
+  return `按预算方案（总预算 ${budgetPlan.budgetWan.toFixed(1)} 万元）：总台数 ${budgetPlan.totalDevices} 台，零元挪机 ${rel} 台${up?`，升级室外立柱 ${up} 台`:''}，新购 ${buy} 台，合计花费 ${budgetPlan.spendWan.toFixed(1)} 万元，结余 ${budgetPlan.remainingWan.toFixed(1)} 万元。优先目标：${FOCUS_LABEL[focus]}`
  }
  if(goalPlan)return `按目标反推（目标 ${goalPlan.targetCoveragePct}%）：总台数 ${goalPlan.totalDevices} 台，总预算 ${goalPlan.totalBudgetWan.toFixed(1)} 万元，达成 ${goalPlan.achievedCoveragePct.toFixed(2)}%。优先目标：${FOCUS_LABEL[focus]}`
  return '已完成布点优化。'
+}
+const FIELD_SURVEY_BACKGROUND='校医院公开材料称学校已配备 9 套 AED、覆盖教学楼与体育馆等关键区域，但未单列长清校区校医院或体育馆各自台数；系统默认以 4 台示范台账推演，支持点地图录入真实台账。'
+function fieldValidationRows(){
+ return FIELD_VALIDATION_RECORDS.map(r=>({...r,absError:Math.abs(r.measuredSec-r.predictedSec)}))
+}
+function fieldValidationAverageAbsError(){
+ const rows=fieldValidationRows()
+ if(!rows.length)return 0
+ return rows.reduce((sum,r)=>sum+r.absError,0)/rows.length
+}
+function fieldValidationAverageErrorPct(){
+ const rows=fieldValidationRows()
+ if(!rows.length)return 0
+ return rows.reduce((sum,r)=>sum+(r.absError/Math.max(1e-6,Math.abs(r.measuredSec)))*100,0)/rows.length
+}
+function fieldValidationBackground(){
+ return `<div class="field-validation-background"><small>调研背景：${esc(FIELD_SURVEY_BACKGROUND)}</small></div>`
+}
+function fieldValidationHtml(){
+ const rows=fieldValidationRows()
+ if(!rows.length)return `<h4>实地秒表复核</h4><div class="field-validation-empty"><small>暂无实地秒表记录，现场复核后自动生成对照表。</small></div>${fieldValidationBackground()}`
+ const avg=fieldValidationAverageErrorPct(),mae=fieldValidationAverageAbsError()
+ return `<h4>实地秒表复核</h4><table class="field-validation" style="width:100%;font-size:11px"><thead><tr><th>路线</th><th>时段</th><th>实测秒数</th><th>系统预测</th><th>绝对误差</th><th>备注</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r.routeLabel)}</td><td>${esc(r.timeSlotLabel)}</td><td>${r.measuredSec.toFixed(1)}</td><td>${r.predictedSec.toFixed(1)}</td><td>${r.absError.toFixed(1)}</td><td>${esc(r.note)}</td></tr>`).join('')}</tbody><tfoot><tr><td colspan="4">平均误差</td><td colspan="2">${mae.toFixed(1)} 秒 · ${avg.toFixed(1)}%</td></tr></tfoot></table><div class="field-validation-summary"><small>平均绝对误差 ${mae.toFixed(1)} 秒 · 平均百分比误差 ${avg.toFixed(1)}%</small></div>${fieldValidationBackground()}`
+}
+function fieldValidationReport(){
+ const rows=fieldValidationRows()
+ if(!rows.length)return `\n\n## 实地秒表复核对照\n\n调研背景：${FIELD_SURVEY_BACKGROUND}`
+ const avg=fieldValidationAverageErrorPct(),mae=fieldValidationAverageAbsError()
+ return `\n\n## 实地秒表复核对照\n\n调研背景：${FIELD_SURVEY_BACKGROUND}\n\n| 路线 | 时段 | 实测秒数 | 系统预测 | 绝对误差 | 备注 |\n|---|---|---:|---:|---:|---|\n${rows.map(r=>`| ${r.routeLabel} | ${r.timeSlotLabel} | ${r.measuredSec.toFixed(1)} | ${r.predictedSec.toFixed(1)} | ${r.absError.toFixed(1)} | ${r.note} |`).join('\n')}\n| 平均误差 | — | — | — | ${mae.toFixed(1)} 秒 | 平均 ${avg.toFixed(1)}% |\n\n平均绝对误差：${mae.toFixed(1)} 秒；平均百分比误差：${avg.toFixed(1)}%。`
 }
 function report(){
  const caliber=d.getDataCaliber()
  const plan=budgetPlan??goalPlan
  const peopleTable=done&&plan?`\n\n| 救人优先指标 | 改造前 | 改造后 | 改善 |\n|---|---:|---:|---:|\n| 覆盖人数（主口径时段） | ${plan.before.coveredPeople.toLocaleString('en-US')} 人 | ${plan.after.coveredPeople.toLocaleString('en-US')} 人 | ${signedPeople(plan.after.coveredPeople-plan.before.coveredPeople)} 人 |\n| 覆盖栋数 | ${plan.before.coveredBuildings}/${plan.before.totalBuildings} | ${plan.after.coveredBuildings}/${plan.after.totalBuildings} | ${signedPeople(plan.after.coveredBuildings-plan.before.coveredBuildings)} 栋 |\n| 深夜覆盖人数（22:30 后） | ${plan.before.lateNightCoveredPeople.toLocaleString('en-US')} 人 | ${plan.after.lateNightCoveredPeople.toLocaleString('en-US')} 人 | ${signedPeople(plan.after.lateNightCoveredPeople-plan.before.lateNightCoveredPeople)} 人 |`:''
- return `# ${sceneName} · 校园 AED 布点改造建议单\n\n${planHeadline()}${peopleTable}\n\n数据口径（唯一主口径）：${caliber.label}；每 ${caliber.peoplePerDot} 人 = 1 颗光点（每时段 ${caliber.dotsPerSlot} 颗）；${caliber.note}。全量原始底图仅作内核校验，不与主口径混用。\n\n| 时段 | 现状达标楼数 | 方案达标楼数 | 现役楼宇数 |\n|---|---:|---:|---:|\n${CAMPUS_PERIODS.map(t=>`| ${t.hours} | ${count(d.base,t.id)} | ${count(d.sites,t.id)} | ${front().length} |`).join('\n')}\n\n## 点位清单\n\n${d.sites.map((key,i)=>`${i+1}. ${siteAction(key)}：${name(key)}（${g.nodes.get(key)!.lon.toFixed(6)}, ${g.nodes.get(key)!.lat.toFixed(6)}）`).join('\n')}\n\n迁出：${relocatedOut().join('、')||'无'}。\n\n${planActions()}\n\n天气：${weatherLabel()}。${notice}\n\n以上为模拟点位与估算。立项前请核验资产、门禁、实际步行路线、室外恒温柜供电与维护责任人。未连通楼宇不计为达标。`}
+ return `# ${sceneName} · 校园 AED 布点改造建议单\n\n${planHeadline()}${peopleTable}\n\n数据口径（唯一主口径）：${caliber.label}；每 ${caliber.peoplePerDot} 人 = 1 颗光点（每时段 ${caliber.dotsPerSlot} 颗）；${caliber.note}。全量原始底图仅作内核校验，不与主口径混用。\n\n| 时段 | 现状达标楼数 | 方案达标楼数 | 现役楼宇数 |\n|---|---:|---:|---:|\n${CAMPUS_PERIODS.map(t=>`| ${t.hours} | ${count(d.base,t.id)} | ${count(d.sites,t.id)} | ${front().length} |`).join('\n')}\n\n## 点位清单\n\n${d.sites.map((key,i)=>`${i+1}. ${siteAction(key)}：${name(key)}（${g.nodes.get(key)!.lon.toFixed(6)}, ${g.nodes.get(key)!.lat.toFixed(6)}）`).join('\n')}\n\n迁出：${relocatedOut().join('、')||'无'}。\n\n${planActions()}${fieldValidationReport()}\n\n天气：${weatherLabel()}。${notice}\n\n以上为模拟点位与估算。立项前请核验资产、门禁、实际步行路线、室外恒温柜供电与维护责任人。未连通楼宇不计为达标。`}
 function planActions(){
- const purchases=budgetPlan?.purchases??goalPlan?.phase2Procurement??[]
+ const phase1Ops:FacilityOperation[]=budgetPlan?budgetPlan.operations.filter(o=>o.costWan===0):goalPlan?goalPlan.phase1Relocations:[]
+ const phase2Ops:FacilityOperation[]=budgetPlan?budgetPlan.operations.filter(o=>o.costWan>0):goalPlan?goalPlan.phase2Procurement.map(i=>({action:i.action,fromNodeId:i.fromNodeId,nodeId:i.nodeId,label:i.label,facilityType:i.facilityType,facilityTypeLabel:i.facilityTypeLabel,costWan:i.costWan,coords:i.coords})):[]
  const facilities=facilityTypes.map(t=>{
   const count=g.candidates.filter(c=>d.sites.includes(c.nodeId)&&c.facilityType===t).length
-  const bought=purchases.filter(o=>o.facilityType===t)
-  const cost=bought.reduce((sum,o)=>sum+o.costWan,0)
-  return `- ${facilityNames[t]}：共 ${count} 台，新买 ${bought.length} 台，单价 ${FACILITY_COST_WAN[t]} 万元，采购小计 ${cost.toFixed(1)} 万元`
+  const bought=phase2Ops.filter(o=>o.action==='buy'&&o.facilityType===t)
+  const upgrades=phase2Ops.filter(o=>o.action==='upgrade'&&o.facilityType===t)
+  const buyCost=bought.reduce((sum,o)=>sum+o.costWan,0)
+  const upgradeCost=upgrades.reduce((sum,o)=>sum+o.costWan,0)
+  return `- ${facilityNames[t]}：共 ${count} 台，新购 ${bought.length} 台（单价 ${FACILITY_COST_WAN[t]} 万元，小计 ${buyCost.toFixed(1)} 万元）${upgrades.length?`，升级 ${upgrades.length} 台（升级费 ${upgradeCost.toFixed(1)} 万元）`:''}`
  })
  const lines=['## 三类设施明细',...facilities]
  if(!done)return [...lines,'总预算及分期计划：尚未制定。'].join('\n')
  if(goalPlan)lines.push(goalPlan.achievable?'目标已达到':'候选点能力有限，未达到目标')
- const first=budgetPlan?.operations.filter(o=>o.action!=='buy')??goalPlan!.phase1Relocations
- const second=budgetPlan?budgetPlan.purchases.map((o,i)=>operationLine(o,`第 ${i+1} 批 · `)):goalPlan!.phase2Procurement.map(procurementLine)
+ const first=phase1Ops
+ const second=goalPlan?goalPlan.phase2Procurement.map(procurementLine):phase2Ops.map((o,i)=>operationLine(o,`第 ${i+1} 批 · `))
+ const phase1Cost=Number(first.reduce((sum,o)=>sum+o.costWan,0).toFixed(2))
+ const phase2Cost=Number(phase2Ops.reduce((sum,o)=>sum+o.costWan,0).toFixed(2))
+ const total=Number((phase1Cost+phase2Cost).toFixed(2))
  lines.push('','## 一期 · 保留与零元挪机',...first.map(o=>operationLine(o,'- ')))
  if(!first.length)lines.push('无需调整现有设备。')
+ lines.push(`一期费用合计：${phase1Cost.toFixed(1)} 万元`)
  lines.push('','## 二期 · 分批采购',...second.map(s=>`- ${s}`))
- if(!second.length)lines.push('无需采购。')
+ if(!second.length)lines.push('无需采购或升级。')
+ lines.push(`二期费用合计：${phase2Cost.toFixed(1)} 万元`)
+ const totalLine=budgetPlan?`方案总费用：${total.toFixed(1)} 万元（一期 ${phase1Cost.toFixed(1)} + 二期 ${phase2Cost.toFixed(1)}；预算上限 ${budgetPlan.budgetWan.toFixed(1)} 万元，结余 ${budgetPlan.remainingWan.toFixed(1)} 万元）`:`总预算：${total.toFixed(1)} 万元（一期 ${phase1Cost.toFixed(1)} + 二期 ${phase2Cost.toFixed(1)}）`
+ lines.push(totalLine)
  return lines.join('\n')
 }
-function drawer(){const r=d.row(id||g.buildings[0].id,p,sites()),values=d.curve(focus);return `<div class="row"><h2>计算依据与高级验证</h2>${btn('close','关闭')}</div><p>physicsV2 · ${esc(g.buildings.find(b=>b.id===id)?.name||g.buildings[0].name)}<br>当前 ${time(r.seconds)}　旧口径 ${time(r.legacy)}</p><p>${esc(r.detail)}</p><h4>保留现有 · K = 1…10 新购收益</h4><div class="curve">${values.map((v,i)=>`<div title="${v.toFixed(2)}%"><small>${v.toFixed(0)}</small><i style="height:${v}px"></i>${i+1}</div>`).join('')}</div><p>柱高为加权覆盖率（%）。楼栋达标以往返及准备合计不超过 240 秒为准。${current===0?'地形来自离线 DEM，坡度与人流为模型估算。':''}</p>${btn('stress','随机倒地压测 500 次')}<p>${result}</p><h4>临时封路</h4><input id="road" placeholder="例如：封闭图书馆附近道路"><div class="row">${btn('block','应用封路')}${btn('reset','恢复通行')}</div><p>${esc(notice)}</p>`}
+function drawer(){const r=d.row(id||g.buildings[0].id,p,sites()),values=d.curve(focus);return `<div class="row"><h2>计算依据与高级验证</h2>${btn('close','关闭')}</div><p>physicsV2 · ${esc(g.buildings.find(b=>b.id===id)?.name||g.buildings[0].name)}<br>当前 ${time(r.seconds)}　旧口径 ${time(r.legacy)}</p><p>${esc(r.detail)}</p><h4>保留现有 · K = 1…10 新购收益</h4><div class="curve">${values.map((v,i)=>`<div title="${v.toFixed(2)}%"><small>${v.toFixed(0)}</small><i style="height:${v}px"></i>${i+1}</div>`).join('')}</div><p>柱高为加权覆盖率（%）。楼栋达标以往返及准备合计不超过 240 秒为准。${current===0?'地形来自离线 DEM，坡度与人流为模型估算。':''}</p>${btn('stress','随机倒地压测 500 次')}<p>${result}</p><h4>临时封路</h4><input id="road" placeholder="例如：封闭图书馆附近道路"><div class="row">${btn('block','应用封路')}${btn('reset','恢复通行')}</div><p>${esc(notice)}</p>${fieldValidationHtml()}`}
 function inventoryPanel(){
  const inv=d.getExistingInventory()
  const choices=g.candidates.filter(c=>!d.base.includes(c.nodeId)&&(!facility||c.facilityType===facility))
@@ -148,33 +193,35 @@ function inventoryPanel(){
  ${inv.map(item=>`<div class="row" data-node="${esc(item.nodeId)}"><span>${facilityNames[item.facilityType]} · ${esc(name(item.nodeId))}</span>${btn('rm:'+item.nodeId,'移除')}</div>`).join('')}</div>`
 }
 function operationLine(o:FacilityOperation,prefix=''){
- const action={keep:'保持',relocate:'迁移',buy:'新买'}[o.action]
- const from=o.action==='relocate'&&o.fromNodeId?`${name(o.fromNodeId)} → `:''
- const price=o.costWan?`${o.costWan.toFixed(1)} 万元`:'0 元'
- return `${prefix}${action} · ${price} · ${facilityNames[o.facilityType]}：${from}${name(o.nodeId)}`
+ const action=facilityActionLabel(o.action,o.facilityType,o.costWan)
+ const from=(o.action==='relocate'||o.action==='upgrade')&&o.fromNodeId?`${name(o.fromNodeId)} → `:''
+ return `${prefix}${action} · ${facilityNames[o.facilityType]}：${from}${name(o.nodeId)}`
 }
 function procurementLine(item:GoalSeekResult['phase2Procurement'][number]){
- return `第 ${item.batch} 批 · 新买 ${facilityNames[item.facilityType]} · ${name(item.nodeId)} · ${item.costWan.toFixed(1)} 万元 · 累计 ${item.cumulativeWan.toFixed(1)} 万元`
+ const where=item.action==='upgrade'&&item.fromNodeId?`（${name(item.fromNodeId)} → ${name(item.nodeId)}）`:` · ${name(item.nodeId)}`
+ return `第 ${item.batch} 批 · ${item.actionLabel}${where} · ${item.costWan.toFixed(1)} 万元 · 累计 ${item.cumulativeWan.toFixed(1)} 万元`
 }
 function budgetResultHtml(plan:BudgetPlanResult){
  const rel=plan.operations.filter(o=>o.action==='relocate').length
+ const up=plan.operations.filter(o=>o.action==='upgrade').length
  const buy=plan.operations.filter(o=>o.action==='buy').length
  return `<div id="plan-result" data-mode="budget"><hr>${peopleMetrics(plan)}
  <p>综合覆盖率 ${plan.before.compositeCoveragePct.toFixed(2)}% → ${plan.after.compositeCoveragePct.toFixed(2)}%</p>
- <p>预算 ${plan.budgetWan.toFixed(1)} 万元：零元挪机 ${rel} 台，新购 ${buy} 台</p><p>合计花费 <b data-role="spend">${plan.spendWan.toFixed(1)}</b> 万元 · 结余 <b data-role="remaining">${plan.remainingWan.toFixed(1)}</b> 万元</p><h4>操作清单</h4><small data-role="budget-counts">零元挪机 ${rel} 台 · 新购 ${buy} 台</small><ul data-role="operations">${plan.operations.map(o=>`<li data-action="${o.action}" data-cost="${o.costWan}">${btn('fly:'+o.nodeId,esc(operationLine(o)))}</li>`).join('')}</ul><p>方案总台数 ${plan.totalDevices} 台（预算上限 ${plan.budgetWan.toFixed(1)} 万元）。</p></div>`
+ <p>预算 ${plan.budgetWan.toFixed(1)} 万元：零元挪机 ${rel} 台${up?`，升级室外立柱 ${up} 台`:''}，新购 ${buy} 台</p><p>合计花费 <b data-role="spend">${plan.spendWan.toFixed(1)}</b> 万元 · 结余 <b data-role="remaining">${plan.remainingWan.toFixed(1)}</b> 万元</p><h4>操作清单</h4><small data-role="budget-counts">零元挪机 ${rel} 台${up?` · 升级室外立柱 ${up} 台`:''} · 新购 ${buy} 台</small><ul data-role="operations">${plan.operations.map(o=>`<li data-action="${o.action}" data-cost="${o.costWan}">${btn('fly:'+o.nodeId,esc(operationLine(o)))}</li>`).join('')}</ul><p>方案总台数 ${plan.totalDevices} 台（预算上限 ${plan.budgetWan.toFixed(1)} 万元）。</p></div>`
 }
 function goalResultHtml(plan:GoalSeekResult){
  const p2Total=plan.phase2Procurement.reduce((sum,item)=>sum+item.costWan,0)
  const staffed=plan.phase1Relocations.filter(o=>o.action==='relocate'&&o.facilityType==='indoor_24h_staffed')
+ const p1Hint=staffed.length?`先挪宿管站 ${staffed.length} 台`:plan.phase1Relocations.length?`保留/同档调整 ${plan.phase1Relocations.length} 台`:'无 0 元同档迁移，现有设备全部进入二期升级'
  const first=plan.phase1Relocations.map(o=>`<li data-action="${o.action}" data-cost="${o.costWan}">${btn('fly:'+o.nodeId,esc(operationLine(o)))}</li>`).join('')
- const second=plan.phase2Procurement.map(item=>`<li data-batch="${item.batch}" data-cost="${item.costWan}">${btn('fly:'+item.nodeId,esc(procurementLine(item)))}</li>`).join('')
+ const second=plan.phase2Procurement.map(item=>`<li data-batch="${item.batch}" data-action="${item.action}" data-cost="${item.costWan}">${btn('fly:'+item.nodeId,esc(procurementLine(item)))}</li>`).join('')
  return `<div id="plan-result" data-mode="goal_seek"><hr>${peopleMetrics(plan)}
  <h4>${plan.achievable?'预计达标':'现有候选点不足，暂未达标'}</h4>
  <p>总台数 <b data-role="total-devices">${plan.totalDevices}</b> 台 · 总预算 <b data-role="total-budget">${plan.totalBudgetWan.toFixed(1)}</b> 万元 · 达成 <b data-role="achieved">${plan.achievedCoveragePct.toFixed(2)}</b>% · 目标 ${plan.targetCoveragePct}%</p>
  <p>当前时段四分钟内可取回：${count(d.base)} → ${count(d.sites)} 栋。点击清单定位。</p>
- <div class="phases"><section><h4>一期 · 0 元挪机（${plan.phase1Relocations.length} 台）</h4><small>${staffed.length?`先挪宿管站 ${staffed.length} 台`:'按下列点位调整现有机器'}</small><ul data-role="phase1">${first}</ul>${first?'':'无需挪机'}</section>
- <section><h4>二期 · 分批采购（${plan.phase2Procurement.length} 台）</h4><small>按批次核对采购清单</small><ol data-role="phase2">${second}</ol>${second?'':'无需采购'}</section></div>
- <p>二期采购合计 <b data-role="phase2-total">${p2Total.toFixed(1)}</b> 万元 · 总预算 <b data-role="budget-total">${plan.totalBudgetWan.toFixed(1)}</b> 万元</p></div>`
+ <div class="phases"><section><h4>一期 · 0 元挪机（${plan.phase1Relocations.length} 台）</h4><small>${p1Hint}</small><ul data-role="phase1">${first}</ul>${first?'':'无需挪机'}</section>
+ <section><h4>二期 · 分批采购与升级（${plan.phase2Procurement.length} 项）</h4><small>按批次核对采购与升级清单</small><ol data-role="phase2">${second}</ol>${second?'':'无需采购或升级'}</section></div>
+ <p>二期合计 <b data-role="phase2-total">${p2Total.toFixed(1)}</b> 万元 · 总预算 <b data-role="budget-total">${plan.totalBudgetWan.toFixed(1)}</b> 万元（一期 0.0 + 二期 ${p2Total.toFixed(1)}）</p></div>`
 }
 function render(move=false){
  document.body.classList.toggle('night',p==='night');$('canvas').dataset.ready='false'
@@ -198,9 +245,9 @@ function render(move=false){
   const isBudget=mode==='budget'
   const solved=isBudget?budgetPlan:goalPlan
   content=`<small>现有 ${d.base.length} 台　/　改造方案</small><h1>设备怎么摆？</h1><div class="pair">${btn('mode-budget','按手头预算算',isBudget)}${btn('mode-goal','按目标反推',!isBudget)}</div>`
-  content+=`<p>挪机 0 元 · 新买单价：${facilityTypes.map(t=>`${FACILITY_COST_WAN[t]} 万 ${facilityNames[t]}`).join(' · ')}</p>`
+  content+=`<p>同档挪宿管站 0 元 · 升级室外立柱 +1.4 万 · 新购 1.8 / 3.2 万</p>`
   if(isBudget)content+=`<label>预算（万元）<input id="budget" type="number" min="0" step="0.1" value="${budgetInput}"></label><div class="pair capsules">${[0,4,8,12].map(v=>btn('budget:'+v,v?`${v} 万`:'0 元只挪机',budgetInput===v)).join('')}</div>`
-  else content+=`<label>目标覆盖率（%）<input id="target" type="number" min="1" max="100" step="1" value="${targetInput}"></label><div class="pair">${[75,85,90].map(v=>btn('t:'+v,`${v}%`,targetInput===v)).join('')}</div><p>按目标反推最少总台数与总预算，自动拆分为一期零元挪机与二期分批采购。</p>`
+  else content+=`<label>目标覆盖率（%）<input id="target" type="number" min="1" max="100" step="1" value="${targetInput}"></label><div class="pair">${[75,85,90].map(v=>btn('t:'+v,`${v}%`,targetInput===v)).join('')}</div><p>按目标反推最少总台数与总预算，自动拆分为一期零元同档迁移与二期分批升级/采购。</p>`
   content+=`<h4>优先照顾</h4><div class="pair">${['全天均衡','早八教学区','傍晚操场','深夜宿舍'].map((s,i)=>btn('f'+i,s,['all','morning','evening','night'][i]===focus)).join('')}</div><button class="primary" data-do="solve">${solved?'重新计算':'生成方案'}</button>`
   if(solved)content+=isBudget?budgetResultHtml(budgetPlan!):goalResultHtml(goalPlan!)
  }else content=`<h2>后勤立项 · 布点建议单</h2><div class="pair">${btn('md','建议单文本 ↓')}${btn('report-png','建议单图片 ↓')}</div><p>${done?`改造后当前时段 ${n} 栋达标。${esc(planHeadline())}`:'当前为模拟现状，尚未优化。'}</p>${selector()}${card()}<div class="pair">${btn('card-md','取机卡文本 ↓')}${btn('card-png','取机卡图片 ↓')}</div><div class="pair">${btn('html','下载取机卡 ↓')}${btn('print','打印本卡')}</div>`
@@ -258,14 +305,22 @@ function demoStageFn(i:number){
   text='22:30 后，普通室内的 AED 取不到了。再看一眼深夜能救的人数。'
  }else if(i<5){
   const type=i===3?'indoor_24h_staffed':'outdoor_24h_pillar',index=i-3
-  const targets=[...d.getReachabilityTable('late_night').candidates.values()].filter(c=>c.facilityType===type&&!keys.includes(c.candidateId))
+  const allTargets=[...d.getReachabilityTable('late_night').candidates.values()].filter(c=>c.facilityType===type&&!keys.includes(c.candidateId))
+  let targets=allTargets
+  if(i===3){
+   const staffed=allTargets.filter(c=>/宿管值班室/.test(g.candidates.find(x=>x.nodeId===c.candidateId)?.label??''))
+   if(staffed.length)targets=staffed
+  }else{
+   const sports=allTargets.filter(c=>g.leisureZones.some(z=>z.nearestNodeId===c.candidateId))
+   if(sports.length)targets=sports
+  }
   const before=d.evaluateLivePlacement(keys,-1,null,{periodId:p}).coveredPeople
   const options=targets.map(c=>({key:c.candidateId,total:d.evaluateLivePlacement(keys,index,c.candidateId,{periodId:p}).coveredPeople}))
   site=options.sort((a,b)=>b.total-a.total)[0]?.key??''
   if(site)keys[Math.min(index,keys.length)]=site
   const after=d.evaluateLivePlacement(keys,-1,null,{periodId:p}).coveredPeople
   title=i===3?'先移到 24 小时宿管站':'再移到室外立柱'
-  text=site?`${esc(name(site))} · 全天可取。深夜覆盖人数 ${people(before)} → ${people(after)} 人（${signedPeople(after-before)} 人）。`:'当前地图没有更多这类点位，保留原位置。'
+  text=site?`${esc(name(site))} · ${i===3?'0 元同档迁移（室内公共壁挂 1.8 万 → 24h 宿管值班室 1.8 万）':'花少量预算升级/补齐操场室外恒温立柱（升级 +1.4 万 / 新购 3.2 万）'} · 全天可取。深夜覆盖人数 ${people(before)} → ${people(after)} 人（${signedPeople(after-before)} 人）。`:'当前地图没有更多这类点位，保留原位置。'
  }else if(i===5){
   title='后勤立项 · 布点建议单'
   const before=d.evaluateLivePlacement(d.base,-1,null,{periodId:p}).coveredPeople

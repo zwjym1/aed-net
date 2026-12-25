@@ -3,10 +3,10 @@ import { choiceWeighted, createMulberry32 } from "../core/mulberry32";
 import {
   CAMPUS_PERIODS,
   FACILITY_COST_WAN,
-  RELOCATE_COST_WAN,
   buildDemandPoints,
   createCampusCoverageContext,
   facilityTypeOf,
+  getRelocationCostWan,
   isCandidateAvailable,
   periodDemandWeight,
   solveCampusSpatiotemporalMclp,
@@ -113,7 +113,7 @@ export interface CampusKpi {
 }
 export type PlanModeV2 = "budget" | "goal_seek";
 export interface FacilityOperation {
-  action: "keep" | "relocate" | "buy";
+  action: "keep" | "relocate" | "upgrade" | "buy";
   fromNodeId?: string;
   nodeId: string;
   label: string;
@@ -124,6 +124,9 @@ export interface FacilityOperation {
 }
 export interface ProcurementItem {
   batch: number;
+  action: "upgrade" | "buy";
+  actionLabel: string;
+  fromNodeId?: string;
   nodeId: string;
   label: string;
   facilityType: CampusAedFacilityType;
@@ -131,6 +134,8 @@ export interface ProcurementItem {
   costWan: number;
   marginalGainPp: number;
   gainPerWanPp: number;
+  marginalGainPeople: number;
+  gainPerWanPeople: number;
   cumulativeWan: number;
   cumulativeCoveragePct: number;
   coords: GeoPoint;
@@ -539,6 +544,30 @@ export function facilityTypeLabel(facilityType: CampusAedFacilityType): string {
   if (facilityType === "outdoor_24h_pillar") return "室外 24h 恒温立柱";
   if (facilityType === "indoor_24h_staffed") return "宿管站 / 岗亭 24h 壁挂";
   return "室内公共壁挂";
+}
+
+function wanText(value: number): string {
+  return String(Number(value.toFixed(1)));
+}
+
+function roundWan(value: number): number {
+  return Number(value.toFixed(2));
+}
+
+/** 财务动作标签：迁移 0万 / 升级室外柱 +1.4万 / 新购宿管站 1.8万 / 新购室外柱 3.2万。 */
+export function facilityActionLabel(
+  action: FacilityOperation["action"],
+  facilityType: CampusAedFacilityType,
+  costWan: number,
+): string {
+  if (action === "keep") return "保留";
+  if (action === "upgrade") return `升级室外柱 +${wanText(costWan)}万`;
+  if (action === "buy") {
+    if (facilityType === "indoor_24h_staffed") return `新购宿管站 ${wanText(costWan)}万`;
+    if (facilityType === "outdoor_24h_pillar") return `新购室外柱 ${wanText(costWan)}万`;
+    return `新购室内壁挂 ${wanText(costWan)}万`;
+  }
+  return `迁移 ${wanText(costWan)}万`;
 }
 
 function cabinetTypeOfFacility(facilityType: CampusAedFacilityType): AedCabinetType {
@@ -2510,118 +2539,308 @@ export class DispatchWorkflow {
     };
   }
 
-  private assignFacilities(selection: readonly string[], existingCount: number): {
-    existingTargets: string[];
-    purchases: { nodeId: string; facilityType: CampusAedFacilityType; costWan: number }[];
-    spendWan: number;
-  } {
-    const priority = (nodeId: string): number => {
-      const type = this.facilityOfSite(nodeId);
-      return type === "indoor_24h_staffed" ? 0 : type === "outdoor_24h_pillar" ? 1 : 2;
-    };
-    const ordered = [...selection].sort((a, b) => priority(a) - priority(b) || a.localeCompare(b));
-    const existingTargets = ordered.slice(0, Math.min(existingCount, ordered.length));
-    const purchases = ordered.slice(existingTargets.length).map((nodeId) => {
-      const facilityType = this.facilityOfSite(nodeId);
-      return { nodeId, facilityType, costWan: FACILITY_COST_WAN[facilityType] };
-    });
-    const spendWan = Number(purchases.reduce((sum, item) => sum + item.costWan, 0).toFixed(2));
-    return { existingTargets, purchases, spendWan };
+  private relocationCostForDevice(existing: ExistingAed, targetNodeId: string): number {
+    return getRelocationCostWan(existing.facilityType, this.facilityOfSite(targetNodeId));
   }
 
-  private operation(action: FacilityOperation["action"], nodeId: string, fromNodeId?: string): FacilityOperation {
-    const candidate = this.candidateById.get(nodeId);
-    const node = this.graph.nodes.get(nodeId);
-    const facilityType = this.facilityOfSite(nodeId);
+  private existingOperation(current: ExistingAed, targetNodeId: string): FacilityOperation {
+    const targetType = this.facilityOfSite(targetNodeId);
+    const candidate = this.candidateById.get(targetNodeId);
+    const node = this.graph.nodes.get(targetNodeId);
     const coords = node ? this.pointOf(node.x, node.y) : { x: 0, y: 0, lon: 0, lat: 0 };
+    if (targetNodeId === current.nodeId) {
+      return {
+        action: "keep",
+        fromNodeId: current.nodeId,
+        nodeId: current.nodeId,
+        label: candidate?.label ?? current.label,
+        facilityType: targetType,
+        facilityTypeLabel: facilityTypeLabel(targetType),
+        costWan: 0,
+        coords,
+      };
+    }
+    const costWan = this.relocationCostForDevice(current, targetNodeId);
     return {
-      action,
-      fromNodeId,
-      nodeId,
-      label: candidate?.label ?? nodeId,
-      facilityType,
-      facilityTypeLabel: facilityTypeLabel(facilityType),
-      costWan: action === "buy" ? FACILITY_COST_WAN[facilityType] : RELOCATE_COST_WAN,
+      action: costWan > 0 ? "upgrade" : "relocate",
+      fromNodeId: current.nodeId,
+      nodeId: targetNodeId,
+      label: candidate?.label ?? targetNodeId,
+      facilityType: targetType,
+      facilityTypeLabel: facilityTypeLabel(targetType),
+      costWan,
       coords,
     };
   }
 
-  private existingOperations(
-    targets: readonly string[],
-    selection: readonly string[],
-  ): FacilityOperation[] {
-    const ops: FacilityOperation[] = [];
-    const usedTargets = new Set(targets);
-    for (let i = 0; i < this.inventory.length; i += 1) {
-      const current = this.inventory[i];
-      const target = targets[i] ?? (selection.includes(current.nodeId) ? current.nodeId : undefined);
-      if (!target) {
-        if (!usedTargets.has(current.nodeId)) ops.push(this.operation("keep", current.nodeId, current.nodeId));
-        continue;
+  private buyOperation(nodeId: string): FacilityOperation {
+    const facilityType = this.facilityOfSite(nodeId);
+    const candidate = this.candidateById.get(nodeId);
+    const node = this.graph.nodes.get(nodeId);
+    const coords = node ? this.pointOf(node.x, node.y) : { x: 0, y: 0, lon: 0, lat: 0 };
+    return {
+      action: "buy",
+      nodeId,
+      label: candidate?.label ?? nodeId,
+      facilityType,
+      facilityTypeLabel: facilityTypeLabel(facilityType),
+      costWan: FACILITY_COST_WAN[facilityType],
+      coords,
+    };
+  }
+
+  /**
+   * 把现有设备分配到选中点位：总费用 = 迁移差价 + 未覆盖点位新购价。
+   * 费用相同优先让现有设备落位 24h 宿管站 > 室外立柱 > 室内公共，保证同档挪机与升级室外柱的财务口径清晰。
+   */
+  private assignExistingToSelection(
+    existing: readonly ExistingAed[],
+    selected: readonly string[],
+  ): { targets: (string | undefined)[]; purchases: string[] } {
+    const sites = [...new Set(selected)];
+    const n = existing.length;
+    const k = sites.length;
+    if (k === 0) return { targets: existing.map((item) => item.nodeId), purchases: [] };
+    if (n === 0) return { targets: [], purchases: sites };
+    const weightOf = (nodeId: string): number => {
+      const type = this.facilityOfSite(nodeId);
+      return type === "indoor_24h_staffed" ? 3 : type === "outdoor_24h_pillar" ? 2 : 1;
+    };
+    const delta = (i: number, j: number): number => {
+      const site = sites[j];
+      const cost = this.relocationCostForDevice(existing[i], site);
+      return cost - FACILITY_COST_WAN[this.facilityOfSite(site)];
+    };
+    const stateCount = 1 << n;
+    const fullMask = stateCount - 1;
+    interface Parent {
+      prevMask: number;
+      deviceIndex: number;
+    }
+    const parents: Parent[][] = Array.from({ length: k + 1 }, () =>
+      Array.from({ length: stateCount }, () => ({ prevMask: -1, deviceIndex: -1 })),
+    );
+    let bestDelta = new Float64Array(stateCount).fill(Infinity);
+    let bestWeight = new Float64Array(stateCount).fill(-Infinity);
+    bestDelta[0] = 0;
+    bestWeight[0] = 0;
+    for (let j = 0; j < k; j += 1) {
+      const nextDelta = new Float64Array(stateCount).fill(Infinity);
+      const nextWeight = new Float64Array(stateCount).fill(-Infinity);
+      const weight = weightOf(sites[j]);
+      for (let mask = 0; mask < stateCount; mask += 1) {
+        if (!Number.isFinite(bestDelta[mask])) continue;
+        if (
+          bestDelta[mask] < nextDelta[mask] - 1e-9 ||
+          (Math.abs(bestDelta[mask] - nextDelta[mask]) <= 1e-9 &&
+            bestWeight[mask] > nextWeight[mask] + 1e-9)
+        ) {
+          nextDelta[mask] = bestDelta[mask];
+          nextWeight[mask] = bestWeight[mask];
+          parents[j + 1][mask] = { prevMask: mask, deviceIndex: -1 };
+        }
+        for (let i = 0; i < n; i += 1) {
+          if (mask & (1 << i)) continue;
+          const newMask = mask | (1 << i);
+          const nd = bestDelta[mask] + delta(i, j);
+          const nw = bestWeight[mask] + weight;
+          if (
+            nd < nextDelta[newMask] - 1e-9 ||
+            (Math.abs(nd - nextDelta[newMask]) <= 1e-9 && nw > nextWeight[newMask] + 1e-9)
+          ) {
+            nextDelta[newMask] = nd;
+            nextWeight[newMask] = nw;
+            parents[j + 1][newMask] = { prevMask: mask, deviceIndex: i };
+          }
+        }
       }
-      if (target === current.nodeId) {
-        ops.push(this.operation("keep", current.nodeId, current.nodeId));
-      } else {
-        ops.push(this.operation("relocate", target, current.nodeId));
+      bestDelta = nextDelta;
+      bestWeight = nextWeight;
+    }
+    const targets: (string | undefined)[] = Array.from({ length: n }, () => undefined);
+    let mask = fullMask;
+    for (let j = k; j >= 1; j -= 1) {
+      const parent = parents[j][mask];
+      if (!parent || parent.deviceIndex < 0) continue;
+      targets[parent.deviceIndex] = sites[j - 1];
+      mask = parent.prevMask;
+    }
+    const assigned = new Set(targets.filter((target): target is string => Boolean(target)));
+    const purchases = sites.filter((site) => !assigned.has(site));
+    return { targets, purchases };
+  }
+
+  private marginalPeopleGains(selected: readonly string[], focus: PlanFocus): Map<string, number> {
+    const timeSlot = periodIdToTimeSlot(focusMeta(focus).periodId);
+    const table = this.reachabilityFor(timeSlot, this.weatherOf());
+    const dots = table.population.dots;
+    const counts = new Uint16Array(dots.length);
+    const entries = new Map<string, Uint16Array>();
+    for (const id of selected) {
+      const entry = table.candidates.get(id);
+      if (!entry) continue;
+      entries.set(id, entry.coveredDotIndices);
+      for (let index = 0; index < entry.coveredDotIndices.length; index += 1) {
+        const dotIndex = entry.coveredDotIndices[index];
+        if (counts[dotIndex] < 2) counts[dotIndex] += 1;
       }
     }
-    return ops;
+    const result = new Map<string, number>();
+    for (const id of selected) {
+      const indices = entries.get(id);
+      if (!indices) {
+        result.set(id, 0);
+        continue;
+      }
+      let uniquePeople = 0;
+      for (let index = 0; index < indices.length; index += 1) {
+        const dotIndex = indices[index];
+        if (counts[dotIndex] === 1) uniquePeople += dots[dotIndex].peopleRepresented;
+      }
+      result.set(id, uniquePeople);
+    }
+    return result;
   }
 
   planByBudget(budgetWan: number, focus: PlanFocus = "all_day"): BudgetPlanResult {
     const budget = Number.isFinite(budgetWan) ? Math.max(0, budgetWan) : 0;
     const context = this.coverageContext(focus);
     const fullContext = this.fullCoverageContext(focus);
-    const existingCount = this.inventory.length;
+    const existing = this.inventory.map((item) => ({ ...item }));
     const before = this.coverageNumbersFrom(fullContext.evaluate(this.base), focus, this.base);
-    const maxK = Math.min(this.graph.candidates.length, existingCount + Math.min(8, Math.floor(budget / FACILITY_COST_WAN.indoor_24h_staffed + 1e-9)));
-    let best: { selected: string[]; spendWan: number; after: CoverageNumbers; evaluation: SpatiotemporalEvaluation & { selectedNodeIds: string[] }; assignments: ReturnType<DispatchWorkflow["assignFacilities"]> } | null = null;
-    for (let k = existingCount; k <= maxK; k += 1) {
-      const solution = this.solutionFor(focus, k);
-      const assignments = this.assignFacilities(solution.selectedNodeIds, existingCount);
-      if (assignments.spendWan > budget + 1e-9) continue;
-      const evaluation = context.evaluate(solution.selectedNodeIds);
-      const after = this.coverageNumbersFrom(evaluation, focus, solution.selectedNodeIds);
-      if (
-        !best ||
-        evaluation.compositeCoveragePct > best.evaluation.compositeCoveragePct + 1e-9 ||
-        (Math.abs(evaluation.compositeCoveragePct - best.evaluation.compositeCoveragePct) <= 1e-9 &&
-          (assignments.spendWan < best.spendWan - 1e-9 ||
-            (Math.abs(assignments.spendWan - best.spendWan) <= 1e-9 && k < best.evaluation.selectedNodeIds.length)))
-      ) {
-        best = { selected: solution.selectedNodeIds, spendWan: assignments.spendWan, after, evaluation, assignments };
+
+    const targets = existing.map((item) => item.nodeId);
+    const purchases: string[] = [];
+    const evalCache = new Map<string, SpatiotemporalEvaluation>();
+    const evaluateSet = (ids: readonly string[]): SpatiotemporalEvaluation => {
+      const unique = [...new Set(ids)];
+      const key = [...unique].sort().join("|");
+      let cached = evalCache.get(key);
+      if (!cached) {
+        cached = context.evaluate(unique);
+        evalCache.set(key, cached);
       }
+      return cached;
+    };
+    const currentIds = (): string[] => [...new Set([...targets, ...purchases])];
+    const recomputeSpend = (): number => {
+      let sum = 0;
+      for (let i = 0; i < existing.length; i += 1) {
+        sum += this.relocationCostForDevice(existing[i], targets[i]);
+      }
+      for (const nodeId of purchases) {
+        sum += FACILITY_COST_WAN[this.facilityOfSite(nodeId)];
+      }
+      return roundWan(sum);
+    };
+
+    interface CandidateAction {
+      kind: "move" | "buy";
+      deviceIndex?: number;
+      nodeId: string;
+      deltaCost: number;
+      gain: number;
+      score: number;
     }
-    if (!best) {
-      // 预算为 0 且无现有设备：没有可部署设备。
-      const empty = context.evaluate([]);
-      best = {
-        selected: [],
-        spendWan: 0,
-        after: this.coverageNumbersFrom(empty, focus, []),
-        evaluation: { ...empty, selectedNodeIds: [] },
-        assignments: { existingTargets: [], purchases: [], spendWan: 0 },
-      };
+    const betterAction = (a: CandidateAction, b: CandidateAction | null): boolean => {
+      if (!b) return true;
+      if (a.score !== b.score) return a.score > b.score;
+      if (Math.abs(a.gain - b.gain) > 1e-12) return a.gain > b.gain;
+      if (Math.abs(a.deltaCost - b.deltaCost) > 1e-12) return a.deltaCost < b.deltaCost;
+      return a.nodeId.localeCompare(b.nodeId) < 0;
+    };
+
+    let spend = recomputeSpend();
+    let currentEval = evaluateSet(currentIds());
+    const maxSteps = existing.length * this.graph.candidates.length + this.graph.candidates.length + 10;
+    for (let step = 0; step < maxSteps; step += 1) {
+      const selectedIds = currentIds();
+      const selectedSet = new Set(selectedIds);
+      let best: CandidateAction | null = null;
+      for (let i = 0; i < existing.length; i += 1) {
+        const oldTarget = targets[i];
+        const oldCost = this.relocationCostForDevice(existing[i], oldTarget);
+        const blocked = new Set<string>(purchases);
+        for (let j = 0; j < targets.length; j += 1) {
+          if (j !== i) blocked.add(targets[j]);
+        }
+        for (const candidate of this.graph.candidates) {
+          const nodeId = candidate.nodeId;
+          if (nodeId === oldTarget || blocked.has(nodeId)) continue;
+          const newCost = this.relocationCostForDevice(existing[i], nodeId);
+          const deltaCost = roundWan(newCost - oldCost);
+          if (spend + deltaCost > budget + 1e-9) continue;
+          const newIds = selectedIds.filter((id) => id !== oldTarget);
+          newIds.push(nodeId);
+          const newEval = evaluateSet(newIds);
+          const gain = newEval.compositeCoveragePct - currentEval.compositeCoveragePct;
+          if (gain <= 1e-9) continue;
+          const score = deltaCost <= 1e-9 ? Number.POSITIVE_INFINITY : gain / deltaCost;
+          const action: CandidateAction = {
+            kind: "move",
+            deviceIndex: i,
+            nodeId,
+            deltaCost,
+            gain,
+            score,
+          };
+          if (betterAction(action, best)) best = action;
+        }
+      }
+      for (const candidate of this.graph.candidates) {
+        const nodeId = candidate.nodeId;
+        if (selectedSet.has(nodeId)) continue;
+        const cost = FACILITY_COST_WAN[this.facilityOfSite(nodeId)];
+        if (spend + cost > budget + 1e-9) continue;
+        const newEval = evaluateSet([...selectedIds, nodeId]);
+        const gain = newEval.compositeCoveragePct - currentEval.compositeCoveragePct;
+        if (gain <= 1e-9) continue;
+        const action: CandidateAction = {
+          kind: "buy",
+          nodeId,
+          deltaCost: cost,
+          gain,
+          score: gain / cost,
+        };
+        if (betterAction(action, best)) best = action;
+      }
+      if (!best) break;
+      const chosenAction: CandidateAction = best;
+      if (chosenAction.kind === "move") {
+        targets[chosenAction.deviceIndex!] = chosenAction.nodeId;
+      } else {
+        purchases.push(chosenAction.nodeId);
+      }
+      spend = roundWan(spend + chosenAction.deltaCost);
+      currentEval = evaluateSet(currentIds());
     }
-    const operations = [
-      ...this.existingOperations(best.assignments.existingTargets, best.selected),
-      ...best.assignments.purchases.map((item) => this.operation("buy", item.nodeId)),
+
+    const existingOps = existing.map((item, i) => this.existingOperation(item, targets[i]));
+    const buyOps = purchases.map((nodeId) => this.buyOperation(nodeId));
+    const operations = [...existingOps, ...buyOps];
+    const finalIds = currentIds();
+    const after = this.coverageNumbersFrom(evaluateSet(finalIds), focus, finalIds);
+    const relocations = existingOps.filter((op) => op.action === "relocate").length;
+    const upgrades = existingOps.filter((op) => op.action === "upgrade").length;
+    const spendWan = roundWan(operations.reduce((sum, op) => sum + op.costWan, 0));
+    const actionParts = [
+      `零元挪机 ${relocations} 台`,
+      ...(upgrades > 0 ? [`升级室外立柱 ${upgrades} 台`] : []),
+      `新购 ${buyOps.length} 台`,
     ];
-    const purchases = operations.filter((item) => item.action === "buy");
-    const relocations = operations.filter((item) => item.action === "relocate").length;
     return {
       mode: "budget",
-      budgetWan: Number(budget.toFixed(2)),
+      budgetWan: roundWan(budget),
       focus,
       before,
-      after: best.after,
-      improvement: this.improvementOf(before, best.after),
-      totalDevices: best.evaluation.selectedNodeIds.length,
-      spendWan: best.spendWan,
-      remainingWan: Number((budget - best.spendWan).toFixed(2)),
+      after,
+      improvement: this.improvementOf(before, after),
+      totalDevices: finalIds.length,
+      spendWan,
+      remainingWan: roundWan(budget - spendWan),
       operations,
-      purchases,
-      summary: `预算 ${budget.toFixed(1)} 万元：零元挪机 ${relocations} 台，新购 ${purchases.length} 台，合计花费 ${best.spendWan.toFixed(1)} 万元（结余 ${(budget - best.spendWan).toFixed(1)} 万元），综合覆盖率 ${before.compositeCoveragePct.toFixed(2)}% → ${best.after.compositeCoveragePct.toFixed(2)}%；覆盖人数 ${before.coveredPeople.toLocaleString("en-US")} → ${best.after.coveredPeople.toLocaleString("en-US")}（净增 ${signedPeople(best.after.coveredPeople - before.coveredPeople)} 人），深夜覆盖人数 ${before.lateNightCoveredPeople.toLocaleString("en-US")} → ${best.after.lateNightCoveredPeople.toLocaleString("en-US")}（${signedPeople(best.after.lateNightCoveredPeople - before.lateNightCoveredPeople)} 人）。`,
+      purchases: buyOps,
+      summary: `预算 ${budget.toFixed(1)} 万元：${actionParts.join("，")}，合计花费 ${spendWan.toFixed(1)} 万元（结余 ${(budget - spendWan).toFixed(1)} 万元），综合覆盖率 ${before.compositeCoveragePct.toFixed(2)}% → ${after.compositeCoveragePct.toFixed(2)}%；覆盖人数 ${before.coveredPeople.toLocaleString("en-US")} → ${after.coveredPeople.toLocaleString("en-US")}（净增 ${signedPeople(after.coveredPeople - before.coveredPeople)} 人），深夜覆盖人数 ${before.lateNightCoveredPeople.toLocaleString("en-US")} → ${after.lateNightCoveredPeople.toLocaleString("en-US")}（${signedPeople(after.lateNightCoveredPeople - before.lateNightCoveredPeople)} 人）。`,
     };
   }
 
@@ -2632,7 +2851,8 @@ export class DispatchWorkflow {
     const target = targetCoveragePct;
     const context = this.coverageContext(focus);
     const fullContext = this.fullCoverageContext(focus);
-    const existingCount = this.inventory.length;
+    const existing = this.inventory.map((item) => ({ ...item }));
+    const existingCount = existing.length;
     const before = this.coverageNumbersFrom(fullContext.evaluate(this.base), focus, this.base);
     const maxK = Math.min(this.graph.candidates.length, 40);
     const startK = Math.max(1, existingCount);
@@ -2650,50 +2870,95 @@ export class DispatchWorkflow {
     }
     const chosenK = achievable ? lo : maxK;
     const chosen = this.solutionFor(focus, chosenK);
-    const selected = chosen.selectedNodeIds;
-    const assignments = this.assignFacilities(selected, existingCount);
+    const selected = [...new Set(chosen.selectedNodeIds)];
+    const assignment = this.assignExistingToSelection(existing, selected);
+    const existingOps = existing.map((item, i) =>
+      this.existingOperation(item, assignment.targets[i] ?? item.nodeId),
+    );
+    const phase1Relocations = existingOps.filter((op) => op.costWan === 0);
+    const upgradeOps = existingOps.filter((op) => op.costWan > 0);
     const evaluation = context.evaluate(selected);
     const after = this.coverageNumbersFrom(evaluation, focus, selected);
-    const phase1Relocations = this.existingOperations(assignments.existingTargets, selected);
     const fullComposite = evaluation.compositeCoveragePct;
-    const purchaseItems = assignments.purchases.map((item) => {
+    const marginalPeople = this.marginalPeopleGains(selected, focus);
+    const phase2Base = [
+      ...upgradeOps.map((op) => ({
+        action: "upgrade" as const,
+        fromNodeId: op.fromNodeId,
+        nodeId: op.nodeId,
+        label: op.label,
+        facilityType: op.facilityType,
+        facilityTypeLabel: op.facilityTypeLabel,
+        costWan: op.costWan,
+      })),
+      ...assignment.purchases.map((nodeId) => {
+        const facilityType = this.facilityOfSite(nodeId);
+        const candidate = this.candidateById.get(nodeId);
+        return {
+          action: "buy" as const,
+          fromNodeId: undefined,
+          nodeId,
+          label: candidate?.label ?? nodeId,
+          facilityType,
+          facilityTypeLabel: facilityTypeLabel(facilityType),
+          costWan: FACILITY_COST_WAN[facilityType],
+        };
+      }),
+    ];
+    const phase2Items = phase2Base.map((item) => {
       const without = context.evaluate(selected.filter((id) => id !== item.nodeId));
       const marginalGainPp = Number(Math.max(0, fullComposite - without.compositeCoveragePct).toFixed(4));
+      const marginalGainPeople = marginalPeople.get(item.nodeId) ?? 0;
       return {
-        nodeId: item.nodeId,
-        facilityType: item.facilityType,
-        facilityTypeLabel: facilityTypeLabel(item.facilityType),
-        costWan: item.costWan,
+        ...item,
         marginalGainPp,
         gainPerWanPp: item.costWan > 0 ? Number((marginalGainPp / item.costWan).toFixed(4)) : 0,
+        marginalGainPeople,
+        gainPerWanPeople: item.costWan > 0 ? Number((marginalGainPeople / item.costWan).toFixed(4)) : 0,
       };
     });
-    purchaseItems.sort(
+    phase2Items.sort(
       (a, b) =>
         b.gainPerWanPp - a.gainPerWanPp ||
+        b.gainPerWanPeople - a.gainPerWanPeople ||
         a.costWan - b.costWan ||
         a.nodeId.localeCompare(b.nodeId),
     );
-    const phase1Targets = assignments.existingTargets;
+    const phase1Targets = [...new Set(phase1Relocations.map((op) => op.nodeId))];
     let cumulativeWan = 0;
-    const phase2Procurement: ProcurementItem[] = purchaseItems.map((item, index) => {
-      cumulativeWan += item.costWan;
-      const cumulativeEval = context.evaluate([
-        ...phase1Targets,
-        ...purchaseItems.slice(0, index + 1).map((entry) => entry.nodeId),
-      ]);
+    const phase2Procurement: ProcurementItem[] = phase2Items.map((item, index) => {
+      cumulativeWan = roundWan(cumulativeWan + item.costWan);
+      const cumulativeIds = [
+        ...new Set([
+          ...phase1Targets,
+          ...phase2Items.slice(0, index + 1).map((entry) => entry.nodeId),
+        ]),
+      ];
+      const cumulativeEval = context.evaluate(cumulativeIds);
       const node = this.graph.nodes.get(item.nodeId);
-      const candidate = this.candidateById.get(item.nodeId);
       return {
-        ...item,
         batch: index + 1,
-        label: candidate?.label ?? item.nodeId,
-        cumulativeWan: Number(cumulativeWan.toFixed(2)),
+        action: item.action,
+        actionLabel: facilityActionLabel(item.action, item.facilityType, item.costWan),
+        fromNodeId: item.fromNodeId,
+        nodeId: item.nodeId,
+        label: item.label,
+        facilityType: item.facilityType,
+        facilityTypeLabel: item.facilityTypeLabel,
+        costWan: item.costWan,
+        marginalGainPp: item.marginalGainPp,
+        gainPerWanPp: item.gainPerWanPp,
+        marginalGainPeople: item.marginalGainPeople,
+        gainPerWanPeople: item.gainPerWanPeople,
+        cumulativeWan,
         cumulativeCoveragePct: Number(cumulativeEval.compositeCoveragePct.toFixed(4)),
         coords: node ? this.pointOf(node.x, node.y) : { x: 0, y: 0, lon: 0, lat: 0 },
       };
     });
-    const totalBudgetWan = Number(phase2Procurement.reduce((sum, item) => sum + item.costWan, 0).toFixed(2));
+    const totalBudgetWan = roundWan(phase2Procurement.reduce((sum, item) => sum + item.costWan, 0));
+    const phase1Count = phase1Relocations.filter((op) => op.action === "relocate").length;
+    const upgradeCount = phase2Procurement.filter((item) => item.action === "upgrade").length;
+    const purchaseCount = phase2Procurement.filter((item) => item.action === "buy").length;
     return {
       mode: "goal_seek",
       targetCoveragePct: target,
@@ -2708,8 +2973,8 @@ export class DispatchWorkflow {
       phase1Relocations,
       phase2Procurement,
       summary: achievable
-        ? `目标覆盖 ${target.toFixed(1)}%：最少需 ${selected.length} 台（一期 0 元挪机 ${assignments.existingTargets.length} 台 + 二期新购 ${phase2Procurement.length} 台），总预算 ${totalBudgetWan.toFixed(1)} 万元，达成 ${fullComposite.toFixed(2)}%；覆盖人数 ${before.coveredPeople.toLocaleString("en-US")} → ${after.coveredPeople.toLocaleString("en-US")}（净增 ${signedPeople(after.coveredPeople - before.coveredPeople)} 人），深夜覆盖人数 ${before.lateNightCoveredPeople.toLocaleString("en-US")} → ${after.lateNightCoveredPeople.toLocaleString("en-US")}（${signedPeople(after.lateNightCoveredPeople - before.lateNightCoveredPeople)} 人）。`
-        : `目标覆盖 ${target.toFixed(1)}% 超出当前候选点能力上限：${selected.length} 台（新购 ${phase2Procurement.length} 台，预算 ${totalBudgetWan.toFixed(1)} 万元）最高达成 ${fullComposite.toFixed(2)}%；覆盖人数 ${before.coveredPeople.toLocaleString("en-US")} → ${after.coveredPeople.toLocaleString("en-US")}（净增 ${signedPeople(after.coveredPeople - before.coveredPeople)} 人），深夜覆盖人数 ${before.lateNightCoveredPeople.toLocaleString("en-US")} → ${after.lateNightCoveredPeople.toLocaleString("en-US")}（${signedPeople(after.lateNightCoveredPeople - before.lateNightCoveredPeople)} 人）。`,
+        ? `目标覆盖 ${target.toFixed(1)}%：最少需 ${selected.length} 台（一期 0 元同档迁移 ${phase1Count} 台${upgradeCount > 0 ? `，二期升级室外立柱 ${upgradeCount} 台` : ""}，新购 ${purchaseCount} 台），总预算 ${totalBudgetWan.toFixed(1)} 万元，达成 ${fullComposite.toFixed(2)}%；覆盖人数 ${before.coveredPeople.toLocaleString("en-US")} → ${after.coveredPeople.toLocaleString("en-US")}（净增 ${signedPeople(after.coveredPeople - before.coveredPeople)} 人），深夜覆盖人数 ${before.lateNightCoveredPeople.toLocaleString("en-US")} → ${after.lateNightCoveredPeople.toLocaleString("en-US")}（${signedPeople(after.lateNightCoveredPeople - before.lateNightCoveredPeople)} 人）。`
+        : `目标覆盖 ${target.toFixed(1)}% 超出当前候选点能力上限：${selected.length} 台（升级 ${upgradeCount} 台，新购 ${purchaseCount} 台，预算 ${totalBudgetWan.toFixed(1)} 万元）最高达成 ${fullComposite.toFixed(2)}%；覆盖人数 ${before.coveredPeople.toLocaleString("en-US")} → ${after.coveredPeople.toLocaleString("en-US")}（净增 ${signedPeople(after.coveredPeople - before.coveredPeople)} 人），深夜覆盖人数 ${before.lateNightCoveredPeople.toLocaleString("en-US")} → ${after.lateNightCoveredPeople.toLocaleString("en-US")}（${signedPeople(after.lateNightCoveredPeople - before.lateNightCoveredPeople)} 人）。`,
     };
   }
 

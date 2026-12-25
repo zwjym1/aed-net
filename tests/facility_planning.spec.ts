@@ -6,8 +6,11 @@ import {
   FACILITY_COST_WAN,
   RELOCATE_COST_WAN,
   facilityTypeOf,
+  getRelocationCostWan,
 } from "../src/kernel/spatiotemporalMclp";
-import { Dispatch, createDispatchWorkflow, type DispatchWorkflow } from "../src/app/dispatchWorkflow";
+import { Dispatch, createDispatchWorkflow, facilityActionLabel, type DispatchWorkflow } from "../src/app/dispatchWorkflow";
+import { changqingCampus } from "../src/data/changqingCampus";
+import { FIELD_VALIDATION_RECORDS } from "../src/data/fieldValidation";
 
 const root = path.resolve(__dirname, "..");
 
@@ -33,6 +36,54 @@ describe("三类高校真实设施与造价模型", () => {
     expect(FACILITY_COST_WAN.indoor_24h_staffed).toBe(1.8);
     expect(FACILITY_COST_WAN.outdoor_24h_pillar).toBe(3.2);
     expect(RELOCATE_COST_WAN).toBe(0);
+  });
+
+  it("迁移差价：室内→宿管站 0 元，室内→室外立柱 +1.4 万，室外→室内 0 元", () => {
+    expect(getRelocationCostWan("indoor_public", "indoor_24h_staffed")).toBe(0);
+    expect(getRelocationCostWan("indoor_public", "outdoor_24h_pillar")).toBe(1.4);
+    expect(getRelocationCostWan("indoor_24h_staffed", "outdoor_24h_pillar")).toBe(1.4);
+    expect(getRelocationCostWan("outdoor_24h_pillar", "indoor_public")).toBe(0);
+    expect(getRelocationCostWan("outdoor_24h_pillar", "indoor_24h_staffed")).toBe(0);
+    expect(getRelocationCostWan("indoor_public", "indoor_public")).toBe(0);
+  });
+
+  it("实地秒表复核照实登记六条线下数据，预测值不做美化且误差统计一致", () => {
+    expect(FIELD_VALIDATION_RECORDS).toHaveLength(6);
+    expect(
+      FIELD_VALIDATION_RECORDS.map((r) => [r.measuredSec, r.predictedSec]),
+    ).toEqual([
+      [88.24, 78.71],
+      [112.43, 99.16],
+      [145.37, 174.33],
+      [183.93, 215.82],
+      [187.45, 465],
+      [255.11, 534],
+    ]);
+    const route3 = FIELD_VALIDATION_RECORDS.filter((r) => r.routeLabel.includes("操场跑道内侧"));
+    expect(route3).toHaveLength(2);
+    expect(route3.every((r) => r.note.includes("实测为实地自选绕行路线，预测值取系统最接近同路由基准"))).toBe(true);
+    expect(route3.find((r) => r.timeSlotLabel === "早八高峰")!.measuredSec).toBeGreaterThan(240);
+    expect(route3.find((r) => r.timeSlotLabel === "早八高峰")!.note).toContain("早八实测超过 240 秒，验证绕围墙导致的超时");
+    const route2 = FIELD_VALIDATION_RECORDS.filter((r) => r.routeLabel.includes("宿管值班室"));
+    expect(route2.every((r) => r.note.includes("宿管值班室有人值守、门半锁（夜间需值班员开门）"))).toBe(true);
+    expect(FIELD_VALIDATION_RECORDS.every((r) => r.note.includes("测试者有长跑习惯，数值偏快，属体力上限区间"))).toBe(true);
+    const absErrors = FIELD_VALIDATION_RECORDS.map((r) => Math.abs(r.measuredSec - r.predictedSec));
+    const mae = absErrors.reduce((sum, value) => sum + value, 0) / FIELD_VALIDATION_RECORDS.length;
+    const mape =
+      FIELD_VALIDATION_RECORDS.reduce(
+        (sum, r) => sum + (Math.abs(r.measuredSec - r.predictedSec) / r.measuredSec) * 100,
+        0,
+      ) / FIELD_VALIDATION_RECORDS.length;
+    expect(mae).toBeCloseTo(106.6817, 3);
+    expect(mape).toBeCloseTo(52.8751, 3);
+  });
+
+  it("财务动作标签与四类成本口径一致", () => {
+    expect(facilityActionLabel("relocate", "indoor_24h_staffed", 0)).toBe("迁移 0万");
+    expect(facilityActionLabel("keep", "indoor_public", 0)).toBe("保留");
+    expect(facilityActionLabel("upgrade", "outdoor_24h_pillar", 1.4)).toBe("升级室外柱 +1.4万");
+    expect(facilityActionLabel("buy", "indoor_24h_staffed", 1.8)).toBe("新购宿管站 1.8万");
+    expect(facilityActionLabel("buy", "outdoor_24h_pillar", 3.2)).toBe("新购室外柱 3.2万");
   });
 });
 
@@ -81,13 +132,18 @@ describe("自定义现有台账与实时 KPI", () => {
 });
 
 describe("预算制与目标覆盖率反推双模式", () => {
-  it("预算 0 万即纯零元挪机：全部 relocate 且花费 0；预算约束下组合新购", () => {
+  it("预算 0 万即纯零元同档迁移：花费严格为 0 且无零成本室外立柱迁移；预算约束下组合升级与新购", () => {
     const zero = workflow.planByBudget(0, "all_day");
     expect(zero.mode).toBe("budget");
     expect(zero.spendWan).toBe(0);
     expect(zero.remainingWan).toBe(0);
     expect(zero.operations.length).toBe(4);
-    expect(zero.operations.every((op) => op.action === "relocate" && op.costWan === 0)).toBe(true);
+    expect(
+      zero.operations.every(
+        (op) => op.costWan === 0 && (op.action === "relocate" || op.action === "keep"),
+      ),
+    ).toBe(true);
+    expect(zero.operations.every((op) => op.facilityType !== "outdoor_24h_pillar")).toBe(true);
     expect(zero.purchases).toHaveLength(0);
     expect(zero.after.compositeCoveragePct).toBeGreaterThanOrEqual(zero.before.compositeCoveragePct);
 
@@ -99,21 +155,39 @@ describe("预算制与目标覆盖率反推双模式", () => {
       expect(purchase.action).toBe("buy");
       expect(purchase.costWan).toBe(FACILITY_COST_WAN[purchase.facilityType]);
     }
+    for (const op of plan.operations) {
+      if (op.action === "upgrade") {
+        expect(op.facilityType).toBe("outdoor_24h_pillar");
+        expect(op.costWan).toBe(1.4);
+      }
+      if (op.action === "relocate" || op.action === "keep") {
+        expect(op.costWan).toBe(0);
+      }
+      expect(op.facilityType === "outdoor_24h_pillar" && op.costWan === 0).toBe(false);
+    }
     expect(plan.after.compositeCoveragePct).toBeGreaterThanOrEqual(zero.after.compositeCoveragePct);
     const recomputed = plan.operations.reduce((sum, op) => sum + op.costWan, 0);
     expect(recomputed).toBeCloseTo(plan.spendWan, 6);
   }, 120_000);
 
-  it("目标覆盖率反推总台数与总预算，拆分一期 0 元挪机与二期性价比排序新购", () => {
+  it("目标覆盖率反推总台数与总预算，一期仅 0 元同档迁移，二期升级与新购统一性价比排序", () => {
     const goal75 = workflow.planByGoalSeek(75, "all_day");
     expect(goal75.mode).toBe("goal_seek");
     expect(goal75.achievable).toBe(true);
     expect(goal75.achievedCoveragePct).toBeGreaterThanOrEqual(75);
     expect(goal75.totalDevices).toBeGreaterThan(4);
-    expect(goal75.phase1Relocations).toHaveLength(4);
-    expect(goal75.phase1Relocations.every((op) => op.costWan === 0 && op.action !== "buy")).toBe(true);
+    expect(goal75.phase1Relocations.length).toBeLessThanOrEqual(4);
+    expect(
+      goal75.phase1Relocations.every(
+        (op) => op.costWan === 0 && (op.action === "relocate" || op.action === "keep"),
+      ),
+    ).toBe(true);
     expect(goal75.phase1Relocations.some((op) => op.facilityType === "indoor_24h_staffed")).toBe(true);
-    expect(goal75.phase2Procurement.length).toBe(goal75.totalDevices - 4);
+    const upgrades = goal75.phase2Procurement.filter((item) => item.action === "upgrade");
+    const purchases = goal75.phase2Procurement.filter((item) => item.action === "buy");
+    expect(upgrades.length).toBeGreaterThan(0);
+    expect(purchases.length).toBe(goal75.totalDevices - 4);
+    expect(goal75.phase2Procurement.length).toBe(upgrades.length + purchases.length);
     expect(goal75.totalBudgetWan).toBeCloseTo(
       goal75.phase2Procurement.reduce((sum, item) => sum + item.costWan, 0),
       6,
@@ -127,9 +201,18 @@ describe("预算制与目标覆盖率反推双模式", () => {
       goal75.phase2Procurement.map((_, index) => index + 1),
     );
     for (const item of goal75.phase2Procurement) {
-      expect(item.costWan).toBe(FACILITY_COST_WAN[item.facilityType]);
       expect(item.facilityTypeLabel.length).toBeGreaterThan(0);
       expect(item.gainPerWanPp).toBeGreaterThanOrEqual(0);
+      expect(item.gainPerWanPeople).toBeGreaterThanOrEqual(0);
+      if (item.action === "upgrade") {
+        expect(item.facilityType).toBe("outdoor_24h_pillar");
+        expect(item.costWan).toBe(1.4);
+        expect(item.actionLabel).toBe("升级室外柱 +1.4万");
+        expect(item.fromNodeId).toBeTruthy();
+      } else {
+        expect(item.costWan).toBe(FACILITY_COST_WAN[item.facilityType]);
+        expect(item.actionLabel.startsWith("新购")).toBe(true);
+      }
     }
 
     const goal90 = workflow.planByGoalSeek(90, "all_day");
@@ -184,6 +267,36 @@ describe("唯一服务层合并、包络清理与建筑命名清洗", () => {
       expect(placeholder.test(candidate.label)).toBe(false);
     }
   });
+
+  it("全量 72 点与主口径 38 点候选点、楼宇、建议单与取机卡均无机械拼接占位名", () => {
+    const forbidden = /(运动场地\s*\d+|宿舍群\s*\d+|建筑\s*\d+)/;
+    const raw = readFileSync(path.join(root, "data", "campus_qilu_changqing.geojson"), "utf8");
+    const main = changqingCampus(raw).graph;
+    expect(graph.candidates.length).toBe(72);
+    expect(main.candidates.length).toBe(38);
+    for (const targetGraph of [graph, main]) {
+      for (const candidate of targetGraph.candidates) {
+        expect(candidate.label).not.toMatch(forbidden);
+      }
+      for (const building of targetGraph.buildings) {
+        expect(building.name).not.toMatch(forbidden);
+        expect(building.shortName).not.toMatch(forbidden);
+      }
+    }
+    for (const targetWorkflow of [workflow, createDispatchWorkflow(main)]) {
+      const report = targetWorkflow.buildProposalReportData({
+        mode: "keep_and_add",
+        addCount: 2,
+        focus: "all_day",
+      });
+      expect(report.markdown).not.toMatch(forbidden);
+      const target =
+        targetWorkflow.selectableBuildings().find((b) => b.category === "dormitory") ??
+        targetWorkflow.selectableBuildings()[0];
+      const card = targetWorkflow.buildBuildingEmergencyCardData(target.id);
+      expect(JSON.stringify(card)).not.toMatch(forbidden);
+    }
+  }, 60_000);
 });
 
 describe("Playwright 端口隔离", () => {

@@ -18,6 +18,7 @@ import {
   getCampusElevationMap,
   periodIdToTimeSlot,
 } from "./campusPhysicsV2";
+import { dormClusterDisplayName } from "./campusNaming";
 import {
   deterministicOperationSec,
   estimateEdgeDurationSec,
@@ -246,14 +247,22 @@ export function facilityTypeOf(candidate: CampusAedCandidate): CampusAedFacility
   return candidate.kind === "outdoor" ? "outdoor_24h_pillar" : "indoor_public";
 }
 
-/** 单台设备造价（万元）：室内壁挂 1.8 万；室外 24h 立柱 3.2 万；挪机 0 万。 */
+/** 单台设备造价（万元）：室内壁挂 1.8 万；室外 24h 立柱 3.2 万。 */
 export const FACILITY_COST_WAN: Record<CampusAedFacilityType, number> = {
   indoor_public: 1.8,
   indoor_24h_staffed: 1.8,
   outdoor_24h_pillar: 3.2,
 };
 
+export type FacilityType = CampusAedFacilityType;
+
+/** 同档挪机 0 万；室内公共壁挂升级室外 24h 立柱需补差价 +1.4 万（防冻恒温柜 + 破路拉电 + 基座）。 */
 export const RELOCATE_COST_WAN = 0;
+
+/** 设施迁移差价：同档/降级拆机复用为 0 万，升级到更高造价档位补差价。 */
+export function getRelocationCostWan(fromType: FacilityType, toType: FacilityType): number {
+  return Number(Math.max(0, FACILITY_COST_WAN[toType] - FACILITY_COST_WAN[fromType]).toFixed(2));
+}
 
 /**
  * 深夜静默期（22:30 后）：
@@ -355,7 +364,11 @@ export function buildDemandPoints(graph: CampusGraph): DemandPoint[] {
     dormSeq += 1;
     demands.push({
       id: `demand_dorm_${key.replace(",", "_")}`,
-      label: `宿舍群${dormSeq}（${count} 栋 · ${group.names.slice(0, 2).join("、")}${count > 2 ? "等" : ""}）`,
+      label: `${dormClusterDisplayName({
+        lon: group.lon / count,
+        lat: group.lat / count,
+        memberNames: group.names,
+      })}（${count} 栋 · ${group.names.slice(0, 2).join("、")}${count > 2 ? "等" : ""}）`,
       category: "dormitory",
       anchorNodeId,
       populationBase: group.pop,

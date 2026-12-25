@@ -59,6 +59,86 @@ export function isPlaceholderBuildingName(name: string): boolean {
   return /^建筑\s*\d+$/.test(name.trim());
 }
 
+/** 校园真实方位：以长清校区主校区中心为基准，避免依赖不同底图的投影原点。 */
+const CAMPUS_CENTER_LON = 116.8048;
+const CAMPUS_CENTER_LAT = 36.559;
+const CAMPUS_DIRECTION_THRESHOLD = 0.0028;
+
+export function campusCompassOf(lon: number, lat: number): string {
+  const dx = lon - CAMPUS_CENTER_LON;
+  const dy = lat - CAMPUS_CENTER_LAT;
+  const east = dx > CAMPUS_DIRECTION_THRESHOLD ? "东" : dx < -CAMPUS_DIRECTION_THRESHOLD ? "西" : "";
+  const north = dy > CAMPUS_DIRECTION_THRESHOLD ? "北" : dy < -CAMPUS_DIRECTION_THRESHOLD ? "南" : "";
+  if (!east && !north) return "中区";
+  if (east && north) return "东北区";
+  if (east) return "东南区";
+  if (north) return "西北区";
+  return "西南区";
+}
+
+/** 已核对真实地标与方位的运动场地名（按 OSM id）；未知场地按方位 + 球类兜底。 */
+const LEISURE_NAMES_BY_OSM: Record<string, string> = {
+  "532218866": "东区体育场",
+  "644272381": "北苑田径场",
+  "644272439": "西北区综合运动场",
+  "995507364": "东南区足球场",
+  "999074837": "东区健身球场",
+  "1034724163": "文淙楼旁球场",
+  "1038721031": "第三食堂北侧篮球场",
+  "1063292751": "北苑网球场",
+  "1148554062": "研究生公寓旁球场",
+};
+
+function leisureNoun(sport: string, category: string, areaM2: number): string {
+  if (sport === "athletics") return "田径场";
+  if (sport === "soccer") return "足球场";
+  if (sport === "basketball") return "篮球场";
+  if (sport === "tennis") return "网球场";
+  if (category === "stadium") return "体育场";
+  return areaM2 >= 8000 ? "综合运动场" : "健身球场";
+}
+
+export function leisureZoneDisplayName(input: {
+  osmId?: string;
+  sport?: string;
+  category: string;
+  areaM2: number;
+  lon: number;
+  lat: number;
+}): string {
+  const known = input.osmId ? LEISURE_NAMES_BY_OSM[input.osmId] : undefined;
+  if (known) return known;
+  return `${campusCompassOf(input.lon, input.lat)}${leisureNoun(input.sport ?? "", input.category, input.areaM2)}`;
+}
+
+/** 24h 立柱相对场地中心的入口方位，用于生成可直接签字的点位名。 */
+export function leisureEntranceSuffix(dx: number, dy: number): string {
+  if (Math.abs(dx) >= Math.abs(dy)) return dx >= 0 ? "东入口" : "西入口";
+  return dy >= 0 ? "北入口" : "南入口";
+}
+
+/** 宿舍簇真实片区名：按主校区方位与相邻真实地标命名，替换“宿舍群 N”拼接名。 */
+export function dormClusterDisplayName(input: {
+  lon: number;
+  lat: number;
+  memberNames: readonly string[];
+}): string {
+  const x = (input.lon - 116.8) * 1e5;
+  const y = (input.lat - 36.55) * 1e5;
+  if (x > 2900) return "东南苑宿舍";
+  if (x > 2300) {
+    return input.memberNames.some((name) => /研究生/.test(name))
+      ? "东区研究生宿舍"
+      : "东区宿舍二区";
+  }
+  if (y > 1400 && x > 750) return "北苑宿舍东区";
+  if (y > 1400) return "北苑宿舍西区";
+  if (x > 800) return "东苑宿舍";
+  if (x < 300) return "西苑宿舍";
+  if (y > 1000) return "西北苑宿舍";
+  return `${campusCompassOf(input.lon, input.lat)}宿舍`;
+}
+
 export function campusZoneOf(centroid: { x: number; y: number }): string {
   const ns = centroid.y > 420 ? "北" : centroid.y < -420 ? "南" : "";
   const ew = centroid.x > 480 ? "东" : centroid.x < -650 ? "西" : "中";

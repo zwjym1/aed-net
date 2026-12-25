@@ -16,7 +16,7 @@ import {
   waitCanvasReady,
 } from "./support";
 
-const PLACEHOLDER = /建筑\s*\d+/;
+const PLACEHOLDER = /(运动场地\s*\d+|宿舍群\s*\d+|建筑\s*\d+)/;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const PERIOD_HOURS = {
   morning: "08:00–11:30",
@@ -55,8 +55,8 @@ interface BudgetView {
   spendWan: number;
   remainingWan: number;
   totalDevices: number;
-  operations: Array<{ action: string; costWan: number; nodeId: string }>;
-  purchases: Array<{ action: string; costWan: number }>;
+  operations: Array<{ action: string; costWan: number; nodeId: string; facilityType: string }>;
+  purchases: Array<{ action: string; costWan: number; facilityType: string }>;
   beforeCoveredPeople: number;
   afterCoveredPeople: number;
   beforeComposite: number;
@@ -75,6 +75,8 @@ interface GoalView {
   phase1Relocations: Array<{ action: string; costWan: number; facilityType: string }>;
   phase2Procurement: Array<{
     batch: number;
+    action: string;
+    actionLabel: string;
     costWan: number;
     label: string;
     cumulativeWan: number;
@@ -111,10 +113,12 @@ async function loadPlans(page: import("@playwright/test").Page): Promise<PlansVi
         action: op.action,
         costWan: op.costWan,
         nodeId: op.nodeId,
+        facilityType: op.facilityType,
       })),
       purchases: plan.purchases.map((op: any) => ({
         action: op.action,
         costWan: op.costWan,
+        facilityType: op.facilityType,
       })),
       beforeCoveredPeople: plan.before.coveredPeople,
       afterCoveredPeople: plan.after.coveredPeople,
@@ -138,6 +142,8 @@ async function loadPlans(page: import("@playwright/test").Page): Promise<PlansVi
       })),
       phase2Procurement: plan.phase2Procurement.map((item: any) => ({
         batch: item.batch,
+        action: item.action,
+        actionLabel: item.actionLabel,
         costWan: item.costWan,
         label: item.label,
         cumulativeWan: item.cumulativeWan,
@@ -631,9 +637,9 @@ test.describe("AED-Net 一镜到底三步工作流验收", () => {
     await expect(page.locator("main h1")).toHaveText("设备怎么摆？");
     await expect(page.locator("main small").first()).toContainText("现有 4 台");
     await expect(page.locator('main button[data-do="mode-budget"]')).toHaveClass(/\bon\b/);
-    await expect(page.locator("main")).toContainText("挪机 0 元");
-    await expect(page.locator("main")).toContainText("1.8 万");
-    await expect(page.locator("main")).toContainText("3.2 万");
+    await expect(page.locator("main")).toContainText("同档挪宿管站 0 元");
+    await expect(page.locator("main")).toContainText("升级室外立柱 +1.4 万");
+    await expect(page.locator("main")).toContainText("新购 1.8 / 3.2 万");
 
     // 预算 0 万元 = 纯零元挪机
     await page.locator('main button[data-do="budget:0"]').dispatchEvent("click");
@@ -654,15 +660,20 @@ test.describe("AED-Net 一镜到底三步工作流验收", () => {
       .locator('[data-role="operations"] li')
       .evaluateAll((els) => els.map((el) => el.getAttribute("data-cost")));
     expect(zeroCosts).toEqual(zeroPlan.operations.map((op) => String(op.costWan)));
-    expect(zeroPlan.operations.every((op) => op.action === "relocate" && op.costWan === 0)).toBe(true);
+    expect(
+      zeroPlan.operations.every(
+        (op) => (op.action === "relocate" || op.action === "keep") && op.costWan === 0,
+      ),
+    ).toBe(true);
+    expect(zeroPlan.operations.every((op) => op.facilityType !== "outdoor_24h_pillar")).toBe(true);
     await expect(zeroResult).toContainText(
-      `预算 ${zeroPlan.budgetWan.toFixed(1)} 万元：零元挪机 ${zeroPlan.operations.length} 台，新购 0 台`,
+      `预算 ${zeroPlan.budgetWan.toFixed(1)} 万元：零元挪机 ${zeroRelocations} 台，新购 0 台`,
     );
     await expect(page.locator("#covered-people")).toHaveText(
       fmtPeople(zeroPlan.afterCoveredPeople),
     );
 
-    // 预算 3.6 万元：4 台零元挪机 + 2 台 1.8 万新购
+    // 预算 3.6 万元：0 元同档迁移 + 1.4 万升级室外柱 / 1.8 万新购宿管站，花费不超预算
     await setInput(page, "#budget", "3.6");
     await page.locator('main button[data-do="solve"]').dispatchEvent("click");
     const budgetPlan = plans.budget36;
@@ -672,8 +683,9 @@ test.describe("AED-Net 一镜到底三步工作流验收", () => {
       budgetPlan.remainingWan.toFixed(1),
     );
     const budgetRelocations = budgetPlan.operations.filter((o) => o.action === "relocate").length;
+    const budgetUpgrades = budgetPlan.operations.filter((o) => o.action === "upgrade").length;
     await expect(page.locator('[data-role="budget-counts"]')).toContainText(
-      `零元挪机 ${budgetRelocations} 台 · 新购 ${budgetPlan.purchases.length} 台`,
+      `零元挪机 ${budgetRelocations} 台${budgetUpgrades ? ` · 升级室外立柱 ${budgetUpgrades} 台` : ""} · 新购 ${budgetPlan.purchases.length} 台`,
     );
     await expect(page.locator("#plan-result")).toContainText(
       `综合覆盖率 ${budgetPlan.beforeComposite.toFixed(2)}% → ${budgetPlan.afterComposite.toFixed(2)}%`,
@@ -683,8 +695,19 @@ test.describe("AED-Net 一镜到底三步工作流验收", () => {
       .evaluateAll((els) => els.map((el) => Number(el.getAttribute("data-cost"))));
     expect(budgetCosts).toHaveLength(budgetPlan.operations.length);
     expect(budgetCosts.reduce((sum, value) => sum + value, 0)).toBeCloseTo(budgetPlan.spendWan, 5);
-    expect(budgetPlan.spendWan).toBeCloseTo(3.6, 5);
-    expect(budgetPlan.purchases).toHaveLength(2);
+    expect(budgetPlan.spendWan).toBeLessThanOrEqual(3.6 + 1e-9);
+    expect(budgetPlan.remainingWan).toBeGreaterThanOrEqual(0);
+    for (const op of budgetPlan.operations) {
+      if (op.action === "upgrade") {
+        expect(op.facilityType).toBe("outdoor_24h_pillar");
+        expect(op.costWan).toBeCloseTo(1.4, 6);
+      }
+      expect(op.facilityType === "outdoor_24h_pillar" && op.costWan === 0).toBe(false);
+    }
+    for (const purchase of budgetPlan.purchases) {
+      expect(purchase.action).toBe("buy");
+      expect(purchase.costWan).toBeGreaterThanOrEqual(1.8);
+    }
     await expect(page.locator("#covered-people")).toHaveText(
       fmtPeople(budgetPlan.afterCoveredPeople),
     );
@@ -713,7 +736,7 @@ test.describe("AED-Net 一镜到底三步工作流验收", () => {
       `一期 · 0 元挪机（${target.phase1Relocations.length} 台）`,
     );
     await expect(goalResult).toContainText(
-      `二期 · 分批采购（${target.phase2Procurement.length} 台）`,
+      `二期 · 分批采购与升级（${target.phase2Procurement.length} 项）`,
     );
     await expect(goalResult).toContainText(
       `覆盖人数 ${fmtPeople(target.beforeCoveredPeople)} → ${fmtPeople(target.afterCoveredPeople)} 人`,
@@ -759,10 +782,17 @@ test.describe("AED-Net 一镜到底三步工作流验收", () => {
       target.totalBudgetWan.toFixed(1),
     );
     expect(batches[0].text).toContain("第 1 批");
-    expect(batches[0].text).toContain("国家重点实验室");
+    expect(batches[0].text).toContain(target.phase2Procurement[0].label);
+    expect(batches[0].text).toContain(target.phase2Procurement[0].actionLabel);
     expect(batches.at(-1)!.text).toContain(`第 ${batches.length} 批`);
     expect(batches.at(-1)!.text).toContain(`${target.totalBudgetWan.toFixed(1)} 万元`);
     expect(batches.at(-1)!.text).toContain(`累计 ${target.totalBudgetWan.toFixed(1)} 万元`);
+    expect(target.phase2Procurement.some((item) => item.action === "upgrade")).toBe(true);
+    expect(
+      target.phase2Procurement
+        .filter((item) => item.action === "upgrade")
+        .every((item) => item.costWan === 1.4 && item.actionLabel === "升级室外柱 +1.4万"),
+    ).toBe(true);
 
     // 快捷目标 75%：更少台数 / 更低预算，仍拆分为一期零元挪机 + 二期分批
     const smaller = plans.goal75;
@@ -828,8 +858,30 @@ test.describe("AED-Net 一镜到底三步工作流验收", () => {
     expect(report).toContain("## 点位清单");
     expect(report).toContain("## 一期 · 保留与零元挪机");
     expect(report).toContain("## 二期 · 分批采购");
+    expect(report).toContain("一期费用合计：0.0 万元");
+    expect(report).toContain(`二期费用合计：${target.totalBudgetWan.toFixed(1)} 万元`);
+    expect(report).toContain(
+      `总预算：${target.totalBudgetWan.toFixed(1)} 万元（一期 0.0 + 二期 ${target.totalBudgetWan.toFixed(1)}）`,
+    );
+    expect(report).toContain("升级室外柱 +1.4万");
     expect(report).toContain("迁出：");
     expect(report).toContain("室外恒温柜供电与维护责任人");
+    expect(report).toContain("## 实地秒表复核对照");
+    expect(report).toContain(
+      "调研背景：校医院公开材料称学校已配备 9 套 AED、覆盖教学楼与体育馆等关键区域，但未单列长清校区校医院或体育馆各自台数；系统默认以 4 台示范台账推演，支持点地图录入真实台账。",
+    );
+    expect(report).toContain("| 路线 | 时段 | 实测秒数 | 系统预测 | 绝对误差 | 备注 |");
+    expect(report).toContain(
+      "| 2#教学楼 2F 中部教室门口 ↔ 1F 大厅 AED | 课间常规（晴） | 88.2 | 78.7 | 9.5 |",
+    );
+    expect(report).toContain(
+      "| 11 栋 6F 宿舍门口 ↔ 1F 宿管值班室 | 早八高峰 | 183.9 | 215.8 | 31.9 |",
+    );
+    expect(report).toContain(
+      "| 操场跑道内侧 ↔ 绕东门至最近教学楼大门 ↔ 折返 | 早八高峰 | 255.1 | 534.0 | 278.9 |",
+    );
+    expect(report).toContain("| 平均误差 | — | — | — | 106.7 秒 | 平均 52.9% |");
+    expect(report).toContain("平均绝对误差：106.7 秒；平均百分比误差：52.9%。");
     expect(report).not.toMatch(PLACEHOLDER);
 
     // 导出 2：建议单 PNG
@@ -841,6 +893,8 @@ test.describe("AED-Net 一镜到底三步工作流验收", () => {
     const reportBuffer = await readDownloadBuffer(reportPng);
     expect(reportBuffer.subarray(0, 8).equals(PNG_SIGNATURE)).toBe(true);
     expect(reportBuffer.length).toBeGreaterThan(1_000);
+    // 秒表对照表与调研背景已写入建议单，PNG 画布高度应随长文明显增加
+    expect(reportBuffer.readUInt32BE(20)).toBeGreaterThan(1_500);
 
     // 切换到指定楼宇，验证取机卡导出内容与标题
     await selectByLabel(page, "国家重点实验室");
@@ -933,6 +987,28 @@ test.describe("AED-Net 一镜到底三步工作流验收", () => {
     );
     await expect(page.locator("main")).toContainText("柱高为加权覆盖率（%）。");
     await expect(page.locator("main")).toContainText("地形来自离线 DEM，坡度与人流为模型估算。");
+    await expect(page.locator("main")).toContainText("实地秒表复核");
+    await expect(page.locator("main")).not.toContainText("暂无实地秒表记录，现场复核后自动生成对照表。");
+    await expect(page.locator("main table.field-validation tbody tr")).toHaveCount(6);
+    await expect(page.locator("main table.field-validation")).toContainText(
+      "2#教学楼 2F 中部教室门口 ↔ 1F 大厅 AED",
+    );
+    await expect(page.locator("main table.field-validation")).toContainText(
+      "11 栋 6F 宿舍门口 ↔ 1F 宿管值班室",
+    );
+    await expect(page.locator("main table.field-validation")).toContainText(
+      "操场跑道内侧 ↔ 绕东门至最近教学楼大门 ↔ 折返",
+    );
+    await expect(page.locator("main table.field-validation")).toContainText("平均误差");
+    await expect(page.locator("main")).toContainText(
+      "平均绝对误差 106.7 秒 · 平均百分比误差 52.9%",
+    );
+    await expect(page.locator("main")).toContainText(
+      "校医院公开材料称学校已配备 9 套 AED",
+    );
+    await expect(page.locator("main")).toContainText(
+      "系统默认以 4 台示范台账推演，支持点地图录入真实台账",
+    );
 
     await page.locator('main button[data-do="stress"]').dispatchEvent("click");
     await expect(page.locator("main")).toContainText(

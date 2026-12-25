@@ -1,5 +1,11 @@
 import { MinHeap } from "../core/spatialGraph";
-import { assignBuildingIdentities, isPlaceholderBuildingName } from "./campusNaming";
+import {
+  assignBuildingIdentities,
+  dormClusterDisplayName,
+  isPlaceholderBuildingName,
+  leisureEntranceSuffix,
+  leisureZoneDisplayName,
+} from "./campusNaming";
 
 /** 室外合规桥接硬上限：超过 35m 的连线一律视为伪桥接，不再放宽。 */
 export const MAX_CONNECTOR_LENGTH_M = 35;
@@ -927,12 +933,26 @@ export function buildCampusGraph(
           }
         }
         if (bestRing.length >= 4) {
+          const centroid = ringCentroid(bestRing);
+          const centroidLonLat = projector.toLonLat(centroid.x, centroid.y);
+          const osmId = properties.osm_id !== undefined ? String(properties.osm_id) : undefined;
+          const sport = readString(properties.sport);
+          const givenName = readString(properties.name);
           rawLeisure.push({
             id: `leisure_${properties.osm_id ?? leisureSeq}`,
-            name: readString(properties.name) || `运动场地 ${leisureSeq + 1}`,
+            name:
+              givenName ||
+              leisureZoneDisplayName({
+                osmId,
+                sport,
+                category: leisure,
+                areaM2: bestArea,
+                lon: centroidLonLat.lon,
+                lat: centroidLonLat.lat,
+              }),
             category: leisure,
             ring: bestRing,
-            centroid: ringCentroid(bestRing),
+            centroid,
             areaM2: bestArea,
           });
           leisureSeq += 1;
@@ -1945,7 +1965,10 @@ export function buildCampusGraph(
       nodeId,
       kind: "outdoor",
       facilityType: "outdoor_24h_pillar",
-      label: `24h 室外立柱 · ${leisure.name}`,
+      label: `24h 室外立柱 · ${leisure.name}${leisureEntranceSuffix(
+        node.x - leisure.centroid.x,
+        node.y - leisure.centroid.y,
+      )}`,
       lon: node.lon,
       lat: node.lat,
     });
@@ -1977,9 +2000,14 @@ export function buildCampusGraph(
       members: value.members,
     }))
     .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
-  let dormClusterSeq = 0;
   for (const cluster of dormClusters) {
-    dormClusterSeq += 1;
+    const clusterLon = cluster.members.reduce((sum, member) => sum + member.centroid.lon, 0) / cluster.members.length;
+    const clusterLat = cluster.members.reduce((sum, member) => sum + member.centroid.lat, 0) / cluster.members.length;
+    const areaName = dormClusterDisplayName({
+      lon: clusterLon,
+      lat: clusterLat,
+      memberNames: cluster.members.map((member) => member.name),
+    });
     const nodeId = nearestOutdoorNode({ x: cluster.x, y: cluster.y });
     const node = nodeId ? nodes.get(nodeId) : undefined;
     if (nodeId && node) {
@@ -1987,7 +2015,7 @@ export function buildCampusGraph(
         nodeId,
         kind: "outdoor",
         facilityType: "outdoor_24h_pillar",
-        label: `24h 室外立柱 · 宿舍群${dormClusterSeq}中心广场`,
+        label: `24h 室外立柱 · ${areaName}中心广场`,
         lon: node.lon,
         lat: node.lat,
       });
@@ -2005,7 +2033,7 @@ export function buildCampusGraph(
         nodeId: lobby.id,
         kind: "indoor",
         facilityType: "indoor_24h_staffed",
-        label: `24h 宿管值班室 · 宿舍群${dormClusterSeq}（${representative.shortName}）`,
+        label: `24h 宿管值班室 · ${areaName}（${representative.shortName}）1F`,
         buildingId: representative.id,
         category: "dormitory",
         lon: lobby.lon,
