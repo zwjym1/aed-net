@@ -193,7 +193,7 @@ function planActions(){
  lines.push(totalLine)
  return lines.join('\n')
 }
-function drawer(){const r=d.row(id||g.buildings[0].id,p,sites()),values=d.curve(focus);return `<div class="row"><h2>计算依据与高级验证</h2>${btn('close','关闭')}</div><p>physicsV2 · ${esc(g.buildings.find(b=>b.id===id)?.name||g.buildings[0].name)}<br>当前 ${time(r.seconds)}　旧口径 ${time(r.legacy)}</p><p>${esc(r.detail)}</p><h4>保留现有 · K = 1…10 新购收益</h4><div class="curve">${values.map((v,i)=>`<div title="${v.toFixed(2)}%"><small>${v.toFixed(0)}</small><i style="height:${v}px"></i>${i+1}</div>`).join('')}</div><p>柱高为加权覆盖率（%）。楼栋达标以往返及准备合计不超过 240 秒为准。${current===0?'地形来自离线 DEM，坡度与人流为模型估算。':''}</p>${btn('stress','随机倒地压测 500 次')}<p>${result}</p><h4>临时封路</h4><input id="road" placeholder="例如：封闭图书馆附近道路"><div class="row">${btn('block','应用封路')}${btn('reset','恢复通行')}</div><p>${esc(notice)}</p>${fieldValidationHtml()}`}
+function drawer(){const r=d.row(id||g.buildings[0].id,p,sites()),values=d.curve(focus);return `<div class="row"><h2>计算依据与高级验证</h2>${btn('close','关闭')}</div><p>physicsV2 · ${esc(g.buildings.find(b=>b.id===id)?.name||g.buildings[0].name)}<br>当前 ${time(r.seconds)}　旧口径 ${time(r.legacy)}</p><p>${esc(r.detail)}</p><h4>保留现有 · K = 1…10 新购收益</h4><div class="curve">${values.map((v,i)=>`<div title="${v.toFixed(2)}%"><small>${v.toFixed(0)}</small><i style="height:${v}px"></i>${i+1}</div>`).join('')}</div><p>柱高为加权覆盖率（%）。楼栋达标以往返及准备合计不超过 240 秒为准。${current===0?'地形来自离线 DEM，坡度与人流为模型估算。':''}</p>${btn('stress','随机倒地压测 500 次')}<p>${result}</p><h4>临时封路</h4><input id="road" placeholder="例如：封闭齐鲁工业大学图书馆附近道路"><div class="row">${btn('block','应用封路')}${btn('reset','恢复通行')}</div><p>${esc(notice)}</p>${fieldValidationHtml()}`}
 function inventoryPanel(){
  const inv=d.getExistingInventory()
  const choices=g.candidates.filter(c=>!d.base.includes(c.nodeId)&&(!facility||c.facilityType===facility))
@@ -385,7 +385,7 @@ document.addEventListener('click',e=>{
  if(key.startsWith('b:'))return choose(key.slice(2));if(key==='back')return choose('')
  if(/^s[123]$/.test(key)){step=+key[1];advanced=false;edit=false;$('main').scrollTop=0;return choose(step===3?id||previewBuilding():'')}
  if(CAMPUS_PERIODS.some(t=>t.id===key)){p=key as PeriodId;result='';return render(!!id)}
- if(key==='expert'||key==='close'){advanced=!advanced;edit=false}
+ if(key==='expert'||key==='close'){advanced=!advanced;edit=false;$('main').scrollTop=0}
  if(key==='ring')rings=!rings
  if(key==='weather'){
   wet=!wet;d.setWeather(wet?'rain_wet':'clear');result=''
@@ -412,7 +412,11 @@ document.addEventListener('click',e=>{
   solvePlan();choose('');$('#plan-result').scrollIntoView({block:'start'});return
  }
  if(key==='stress')result=`500 次中 ${d.stress(p)} 次达标（当前方案）`
- if(key==='block'||key==='reset'){notice=d.close(key==='block'?($('#road') as HTMLInputElement).value:'');invalidate();result=''}
+ if(key==='block'||key==='reset'){
+  const next=d.close(key==='block'?($('#road') as HTMLInputElement).value:'')
+  notice=next
+  if(!next.startsWith('未识别')&&!next.startsWith('未匹配')){invalidate();result=''}
+ }
  if(key==='md')return download('校园 AED 布点改造建议单.md',report(),'text/markdown;charset=utf-8')
  if(key==='report-png')return documentPng('校园 AED 布点改造建议单.png',report())
  if(key==='card-png')return documentPng('本楼黄金四分钟取机指引卡.png',cardText())
