@@ -877,11 +877,14 @@ test.describe("AED-Net 一镜到底三步工作流验收", () => {
     expect(report).toContain(
       "| 11 栋 6F 宿舍门口 ↔ 1F 宿管值班室 | 早八高峰 | 183.9 | 215.8 | 31.9 |",
     );
-    expect(report).toContain(
-      "| 操场跑道内侧 ↔ 绕东门至最近教学楼大门 ↔ 折返 | 早八高峰 | 255.1 | 534.0 | 278.9 |",
+    expect(report).not.toContain(
+      "| 操场跑道内侧 ↔ 绕东门至最近教学楼大门 ↔ 折返 | 早八高峰 |",
     );
-    expect(report).toContain("| 平均误差 | — | — | — | 106.7 秒 | 平均 52.9% |");
-    expect(report).toContain("平均绝对误差：106.7 秒；平均百分比误差：52.9%。");
+    expect(report).toContain("| 平均误差 | — | — | — | 20.91 秒 | 平均 14.97% |");
+    expect(report).toContain("平均绝对误差：20.91 秒；平均百分比误差：14.97%。");
+    expect(report).toContain(
+      "额外观察：操场跑道内侧绕东门至最近教学楼折返，实测课间 187.45 秒、早八 255.11 秒，早八已超出 240 秒黄金窗口，用于说明绕围墙带来的超时。",
+    );
     expect(report).not.toMatch(PLACEHOLDER);
 
     // 导出 2：建议单 PNG
@@ -989,19 +992,22 @@ test.describe("AED-Net 一镜到底三步工作流验收", () => {
     await expect(page.locator("main")).toContainText("地形来自离线 DEM，坡度与人流为模型估算。");
     await expect(page.locator("main")).toContainText("实地秒表复核");
     await expect(page.locator("main")).not.toContainText("暂无实地秒表记录，现场复核后自动生成对照表。");
-    await expect(page.locator("main table.field-validation tbody tr")).toHaveCount(6);
+    await expect(page.locator("main table.field-validation tbody tr")).toHaveCount(4);
     await expect(page.locator("main table.field-validation")).toContainText(
       "2#教学楼 2F 中部教室门口 ↔ 1F 大厅 AED",
     );
     await expect(page.locator("main table.field-validation")).toContainText(
       "11 栋 6F 宿舍门口 ↔ 1F 宿管值班室",
     );
-    await expect(page.locator("main table.field-validation")).toContainText(
-      "操场跑道内侧 ↔ 绕东门至最近教学楼大门 ↔ 折返",
+    await expect(page.locator("main table.field-validation")).not.toContainText(
+      "操场跑道内侧",
     );
     await expect(page.locator("main table.field-validation")).toContainText("平均误差");
     await expect(page.locator("main")).toContainText(
-      "平均绝对误差 106.7 秒 · 平均百分比误差 52.9%",
+      "平均绝对误差 20.91 秒 · 平均百分比误差 14.97%",
+    );
+    await expect(page.locator("main .field-validation-observation")).toHaveText(
+      "额外观察：操场跑道内侧绕东门至最近教学楼折返，实测课间 187.45 秒、早八 255.11 秒，早八已超出 240 秒黄金窗口，用于说明绕围墙带来的超时。",
     );
     await expect(page.locator("main")).toContainText(
       "校医院公开材料称学校已配备 9 套 AED",

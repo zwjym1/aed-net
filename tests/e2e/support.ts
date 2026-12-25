@@ -40,8 +40,18 @@ export { expect };
 
 export async function openApp(
   page: Page,
-  options: { animate?: boolean } = {},
+  options: { animate?: boolean; tour?: boolean } = {},
 ): Promise<void> {
+  if (!options.tour) {
+    // 除引导专项用例外，默认标记已看过教程，避免首访遮罩干扰既有工作流用例。
+    await page.addInitScript((key) => {
+      try {
+        localStorage.setItem(key, "1");
+      } catch {
+        // 隐私模式下不可写，忽略
+      }
+    }, "aed-net.onboarding-guide.v1");
+  }
   if (!options.animate) {
     // 非 3D 渲染专项用例只验证交互与 DOM 口径：把后台 rAF 渲染限到约 2.5fps，
     // 避免无头软件光栅化持续占满 CPU 拖慢点击与渲染，真实帧率仍由 campus_real 用例覆盖。

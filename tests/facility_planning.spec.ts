@@ -10,7 +10,7 @@ import {
 } from "../src/kernel/spatiotemporalMclp";
 import { Dispatch, createDispatchWorkflow, facilityActionLabel, type DispatchWorkflow } from "../src/app/dispatchWorkflow";
 import { changqingCampus } from "../src/data/changqingCampus";
-import { FIELD_VALIDATION_RECORDS } from "../src/data/fieldValidation";
+import { FIELD_EXTRA_OBSERVATIONS, FIELD_VALIDATION_RECORDS } from "../src/data/fieldValidation";
 
 const root = path.resolve(__dirname, "..");
 
@@ -47,8 +47,8 @@ describe("三类高校真实设施与造价模型", () => {
     expect(getRelocationCostWan("indoor_public", "indoor_public")).toBe(0);
   });
 
-  it("实地秒表复核照实登记六条线下数据，预测值不做美化且误差统计一致", () => {
-    expect(FIELD_VALIDATION_RECORDS).toHaveLength(6);
+  it("实地秒表复核仅统计同路由四条记录，路线 3 作为独立观察不参与误差统计", () => {
+    expect(FIELD_VALIDATION_RECORDS).toHaveLength(4);
     expect(
       FIELD_VALIDATION_RECORDS.map((r) => [r.measuredSec, r.predictedSec]),
     ).toEqual([
@@ -56,17 +56,19 @@ describe("三类高校真实设施与造价模型", () => {
       [112.43, 99.16],
       [145.37, 174.33],
       [183.93, 215.82],
-      [187.45, 465],
-      [255.11, 534],
     ]);
-    const route3 = FIELD_VALIDATION_RECORDS.filter((r) => r.routeLabel.includes("操场跑道内侧"));
-    expect(route3).toHaveLength(2);
-    expect(route3.every((r) => r.note.includes("实测为实地自选绕行路线，预测值取系统最接近同路由基准"))).toBe(true);
-    expect(route3.find((r) => r.timeSlotLabel === "早八高峰")!.measuredSec).toBeGreaterThan(240);
-    expect(route3.find((r) => r.timeSlotLabel === "早八高峰")!.note).toContain("早八实测超过 240 秒，验证绕围墙导致的超时");
+    expect(FIELD_VALIDATION_RECORDS.some((r) => r.routeLabel.includes("操场跑道内侧"))).toBe(false);
     const route2 = FIELD_VALIDATION_RECORDS.filter((r) => r.routeLabel.includes("宿管值班室"));
     expect(route2.every((r) => r.note.includes("宿管值班室有人值守、门半锁（夜间需值班员开门）"))).toBe(true);
     expect(FIELD_VALIDATION_RECORDS.every((r) => r.note.includes("测试者有长跑习惯，数值偏快，属体力上限区间"))).toBe(true);
+    expect(FIELD_EXTRA_OBSERVATIONS).toHaveLength(1);
+    const observation = FIELD_EXTRA_OBSERVATIONS[0];
+    expect(observation.label).toBe("操场跑道内侧绕东门至最近教学楼折返");
+    expect(observation.regularMeasuredSec).toBe(187.45);
+    expect(observation.morningMeasuredSec).toBe(255.11);
+    expect(observation.morningMeasuredSec).toBeGreaterThan(240);
+    expect(observation.note).toContain("不参与系统预测误差统计");
+    expect(observation.note).toContain("绕围墙导致的超时");
     const absErrors = FIELD_VALIDATION_RECORDS.map((r) => Math.abs(r.measuredSec - r.predictedSec));
     const mae = absErrors.reduce((sum, value) => sum + value, 0) / FIELD_VALIDATION_RECORDS.length;
     const mape =
@@ -74,8 +76,8 @@ describe("三类高校真实设施与造价模型", () => {
         (sum, r) => sum + (Math.abs(r.measuredSec - r.predictedSec) / r.measuredSec) * 100,
         0,
       ) / FIELD_VALIDATION_RECORDS.length;
-    expect(mae).toBeCloseTo(106.6817, 3);
-    expect(mape).toBeCloseTo(52.8751, 3);
+    expect(mae).toBeCloseTo(20.9125, 3);
+    expect(mape).toBeCloseTo(14.9657, 3);
   });
 
   it("财务动作标签与四类成本口径一致", () => {

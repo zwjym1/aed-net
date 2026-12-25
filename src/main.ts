@@ -1,3 +1,4 @@
+import './styles/designTokens.css'
 import './styles/dispatch.css'
 import raw from '../data/campus_qilu_changqing.geojson?raw'
 import presets from '../data/aed_net_presets_payload.json'
@@ -7,10 +8,12 @@ import {CAMPUS_PERIODS,FACILITY_COST_WAN,type PeriodId} from './kernel/spatiotem
 import {documentPng} from './export/documentPng'
 import {changqingCampus} from './data/changqingCampus'
 import {Dispatch,facilityActionLabel,type BudgetPlanResult,type FacilityOperation,type GoalSeekResult,type PlanFocus} from './app/dispatchWorkflow'
-import {FIELD_VALIDATION_RECORDS} from './data/fieldValidation'
+import {FIELD_EXTRA_OBSERVATIONS,FIELD_VALIDATION_RECORDS} from './data/fieldValidation'
 import {sandtable} from './render/Sandtable'
+import {OnboardingTour} from './ui/onboardingTour'
 
 const $=(s:string)=>document.querySelector<HTMLElement>(s)!,menu=$('#campus') as HTMLSelectElement,file=$('input') as HTMLInputElement
+const tour=new OnboardingTour({container:document.body})
 const esc=(s:string)=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 const time=(s:number)=>Number.isFinite(s)?`${Math.floor(Math.ceil(s)/60)}分${String(Math.ceil(s)%60).padStart(2,'0')}秒`:'无可用路线'
 const download=(name:string,text:string,type:string)=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
@@ -132,20 +135,29 @@ function fieldValidationAverageErrorPct(){
  if(!rows.length)return 0
  return rows.reduce((sum,r)=>sum+(r.absError/Math.max(1e-6,Math.abs(r.measuredSec)))*100,0)/rows.length
 }
+function fieldValidationObservationText(){
+ const o=FIELD_EXTRA_OBSERVATIONS[0]
+ return o?`${o.label}，实测课间 ${o.regularMeasuredSec.toFixed(2)} 秒、早八 ${o.morningMeasuredSec.toFixed(2)} 秒，早八已超出 240 秒黄金窗口，用于说明绕围墙带来的超时。`:''
+}
+function fieldValidationObservationHtml(){
+ const text=fieldValidationObservationText()
+ return text?`<div class="field-validation-observation"><small><b>额外观察：</b>${esc(text)}</small></div>`:''
+}
 function fieldValidationBackground(){
  return `<div class="field-validation-background"><small>调研背景：${esc(FIELD_SURVEY_BACKGROUND)}</small></div>`
 }
 function fieldValidationHtml(){
  const rows=fieldValidationRows()
- if(!rows.length)return `<h4>实地秒表复核</h4><div class="field-validation-empty"><small>暂无实地秒表记录，现场复核后自动生成对照表。</small></div>${fieldValidationBackground()}`
+ if(!rows.length)return `<h4>实地秒表复核</h4><div class="field-validation-empty"><small>暂无实地秒表记录，现场复核后自动生成对照表。</small></div>${fieldValidationObservationHtml()}${fieldValidationBackground()}`
  const avg=fieldValidationAverageErrorPct(),mae=fieldValidationAverageAbsError()
- return `<h4>实地秒表复核</h4><table class="field-validation" style="width:100%;font-size:11px"><thead><tr><th>路线</th><th>时段</th><th>实测秒数</th><th>系统预测</th><th>绝对误差</th><th>备注</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r.routeLabel)}</td><td>${esc(r.timeSlotLabel)}</td><td>${r.measuredSec.toFixed(1)}</td><td>${r.predictedSec.toFixed(1)}</td><td>${r.absError.toFixed(1)}</td><td>${esc(r.note)}</td></tr>`).join('')}</tbody><tfoot><tr><td colspan="4">平均误差</td><td colspan="2">${mae.toFixed(1)} 秒 · ${avg.toFixed(1)}%</td></tr></tfoot></table><div class="field-validation-summary"><small>平均绝对误差 ${mae.toFixed(1)} 秒 · 平均百分比误差 ${avg.toFixed(1)}%</small></div>${fieldValidationBackground()}`
+ return `<h4>实地秒表复核</h4><table class="field-validation" style="width:100%;font-size:11px"><thead><tr><th>路线</th><th>时段</th><th>实测秒数</th><th>系统预测</th><th>绝对误差</th><th>备注</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r.routeLabel)}</td><td>${esc(r.timeSlotLabel)}</td><td>${r.measuredSec.toFixed(1)}</td><td>${r.predictedSec.toFixed(1)}</td><td>${r.absError.toFixed(1)}</td><td>${esc(r.note)}</td></tr>`).join('')}</tbody><tfoot><tr><td colspan="4">平均误差</td><td colspan="2">${mae.toFixed(2)} 秒 · ${avg.toFixed(2)}%</td></tr></tfoot></table><div class="field-validation-summary"><small>平均绝对误差 ${mae.toFixed(2)} 秒 · 平均百分比误差 ${avg.toFixed(2)}%</small></div>${fieldValidationObservationHtml()}${fieldValidationBackground()}`
 }
 function fieldValidationReport(){
  const rows=fieldValidationRows()
- if(!rows.length)return `\n\n## 实地秒表复核对照\n\n调研背景：${FIELD_SURVEY_BACKGROUND}`
+ const observation=fieldValidationObservationText()
+ if(!rows.length)return `\n\n## 实地秒表复核对照\n\n调研背景：${FIELD_SURVEY_BACKGROUND}${observation?`\n\n额外观察：${observation}`:''}`
  const avg=fieldValidationAverageErrorPct(),mae=fieldValidationAverageAbsError()
- return `\n\n## 实地秒表复核对照\n\n调研背景：${FIELD_SURVEY_BACKGROUND}\n\n| 路线 | 时段 | 实测秒数 | 系统预测 | 绝对误差 | 备注 |\n|---|---|---:|---:|---:|---|\n${rows.map(r=>`| ${r.routeLabel} | ${r.timeSlotLabel} | ${r.measuredSec.toFixed(1)} | ${r.predictedSec.toFixed(1)} | ${r.absError.toFixed(1)} | ${r.note} |`).join('\n')}\n| 平均误差 | — | — | — | ${mae.toFixed(1)} 秒 | 平均 ${avg.toFixed(1)}% |\n\n平均绝对误差：${mae.toFixed(1)} 秒；平均百分比误差：${avg.toFixed(1)}%。`
+ return `\n\n## 实地秒表复核对照\n\n调研背景：${FIELD_SURVEY_BACKGROUND}\n\n| 路线 | 时段 | 实测秒数 | 系统预测 | 绝对误差 | 备注 |\n|---|---|---:|---:|---:|---|\n${rows.map(r=>`| ${r.routeLabel} | ${r.timeSlotLabel} | ${r.measuredSec.toFixed(1)} | ${r.predictedSec.toFixed(1)} | ${r.absError.toFixed(1)} | ${r.note} |`).join('\n')}\n| 平均误差 | — | — | — | ${mae.toFixed(2)} 秒 | 平均 ${avg.toFixed(2)}% |\n\n平均绝对误差：${mae.toFixed(2)} 秒；平均百分比误差：${avg.toFixed(2)}%。${observation?`\n\n额外观察：${observation}`:''}`
 }
 function report(){
  const caliber=d.getDataCaliber()
@@ -367,6 +379,7 @@ function toggleDemo(){
 document.addEventListener('click',e=>{
  const b=(e.target as Element).closest('button');if(!b)return;const key=b.dataset.do||b.id
  if(key==='demo')return toggleDemo()
+ if(key==='tour-help'){if(demoTimer)stopDemo();return tour.open()}
  if(demoTimer)stopDemo()
  if(key==='home')return map.home();if(key==='plus'||key==='minus')return map.zoomBy(key==='plus'?1.32:.76)
  if(key.startsWith('b:'))return choose(key.slice(2));if(key==='back')return choose('')
@@ -439,3 +452,4 @@ function preset(i:number):CampusGeoJson{
 menu.onchange=()=>{const i=menu.selectedIndex;if(i===4){menu.selectedIndex=current;file.click()}else start(i?preset(i-1):JSON.parse(raw),i)}
 file.onchange=async()=>{try{const geo=JSON.parse(await file.files![0].text());if(geo.type!=='FeatureCollection'||!Array.isArray(geo.features))throw Error();start(geo,4)}catch{alert('地图无法读取，请检查经纬度、建筑轮廓和道路数据。')}finally{file.value=''}}
 start(JSON.parse(raw),0)
+if(!OnboardingTour.hasSeen())requestAnimationFrame(()=>{if(!tour.isOpen)tour.open()})
