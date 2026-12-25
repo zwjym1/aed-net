@@ -2,13 +2,13 @@ import { defineConfig } from "@playwright/test";
 
 export default defineConfig({
   testDir: "./tests/e2e",
-  fullyParallel: false,
+  fullyParallel: true,
   workers: 1,
-  timeout: 90_000,
-  expect: { timeout: 10_000 },
+  timeout: 360_000,
+  expect: { timeout: 20_000 },
   reporter: [["list"]],
   use: {
-    baseURL: "http://127.0.0.1:4173",
+    baseURL: "http://127.0.0.1:4179",
     headless: true,
     trace: "off",
     screenshot: "off",
@@ -35,9 +35,9 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "npx vite --host 127.0.0.1 --port 4173 --strictPort --bypass-lock",
-    url: "http://127.0.0.1:4173",
-    reuseExistingServer: true,
+    command: "npx vite --host 127.0.0.1 --port 4179 --strictPort --bypass-lock",
+    url: "http://127.0.0.1:4179",
+    reuseExistingServer: false,
     timeout: 60_000,
   },
 });

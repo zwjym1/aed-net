@@ -40,8 +40,11 @@ describe("campusGraph 真实校园三层耦合图", () => {
     expect(graph.buildings.reduce((sum, b) => sum + b.levels, 0)).toBe(590);
     const elevators = graph.edges.filter((e) => e.kind === "elevator");
     expect(elevators.length).toBeGreaterThan(0);
-    expect(graph.candidates.filter((c) => c.kind === "indoor").length).toBe(40);
+    expect(graph.candidates.filter((c) => c.kind === "indoor").length).toBe(52);
     expect(graph.candidates.filter((c) => c.kind === "outdoor").length).toBe(20);
+    expect(graph.candidates.filter((c) => c.facilityType === "indoor_public").length).toBe(40);
+    expect(graph.candidates.filter((c) => c.facilityType === "indoor_24h_staffed").length).toBe(12);
+    expect(graph.candidates.filter((c) => c.facilityType === "outdoor_24h_pillar").length).toBe(20);
   });
 
   it("雨雪与台阶折损开关作用于室外边与楼梯边", () => {
@@ -94,16 +97,19 @@ describe("campusGraph 真实校园三层耦合图", () => {
 });
 
 describe("spatiotemporalMclp 四时段风险加权鲁棒 MCLP", () => {
-  it("深夜室内 AED 可用率归零，室外 24h 立柱可用", () => {
-    const indoor = graph.candidates.find((c) => c.kind === "indoor");
-    const outdoor = graph.candidates.find((c) => c.kind === "outdoor");
-    expect(indoor).toBeDefined();
+  it("深夜仅 indoor_public 归零：室内公共壁挂锁门，宿管站/岗亭与室外 24h 立柱全天可用", () => {
+    const indoorPublic = graph.candidates.find((c) => c.facilityType === "indoor_public");
+    const staffed = graph.candidates.find((c) => c.facilityType === "indoor_24h_staffed");
+    const outdoor = graph.candidates.find((c) => c.facilityType === "outdoor_24h_pillar");
+    expect(indoorPublic).toBeDefined();
+    expect(staffed).toBeDefined();
     expect(outdoor).toBeDefined();
-    if (!indoor || !outdoor) {
+    if (!indoorPublic || !staffed || !outdoor) {
       return;
     }
-    expect(isCandidateAvailable(indoor, "night")).toBe(false);
-    expect(isCandidateAvailable(indoor, "morning")).toBe(true);
+    expect(isCandidateAvailable(indoorPublic, "night")).toBe(false);
+    expect(isCandidateAvailable(indoorPublic, "morning")).toBe(true);
+    expect(isCandidateAvailable(staffed, "night")).toBe(true);
     expect(isCandidateAvailable(outdoor, "night")).toBe(true);
   });
 

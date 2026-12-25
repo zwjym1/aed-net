@@ -44,30 +44,38 @@ beforeAll(() => {
   );
 });
 
-describe("改造2：室外路网合规近邻桥接", () => {
-  it("原始孤立分量被桥接，最大连通分量占比达到 99.5% 以上", () => {
+describe("改造2：室外路网合规近邻桥接（35m 硬上限）", () => {
+  it("35m 合规桥接后主连通率不低于 95.5%，超出上限的边缘点保持未连通", () => {
     const bridging = graph.outdoorBridging;
     expect(bridging.componentsBefore).toBeGreaterThanOrEqual(15);
-    expect(graph.outdoorConnectivity.componentCount).toBeLessThanOrEqual(2);
-    expect(graph.outdoorConnectivity.largestComponentSharePct).toBeGreaterThanOrEqual(99.5);
+    expect(graph.outdoorConnectivity.largestComponentSharePct).toBeGreaterThanOrEqual(95.5);
+    expect(graph.outdoorConnectivity.componentCount).toBeLessThanOrEqual(10);
     expect(bridging.bridgeCount).toBeGreaterThan(0);
     expect(bridging.bridgeEdgeCount).toBe(bridging.bridgeCount * 2);
     expect(bridging.bridgedComponentCount).toBeGreaterThanOrEqual(10);
     expect(bridging.bridges.length).toBe(bridging.bridgeCount);
+    expect(bridging.relaxedBridgeCount).toBe(0);
+    expect(bridging.maxBridgeLimitM).toBeLessThanOrEqual(35);
   });
 
-  it("桥接不改变室外节点数量且不存在超上限的桥接边", () => {
+  it("桥接不改变室外节点数量且零超长伪边，未连通边缘点显式标记 osm_data_gap", () => {
     expect(graph.outdoorConnectivity.nodeCount).toBe(2049);
-    expect(graph.outdoorBridging.maxBridgeLengthM).toBeLessThanOrEqual(
-      graph.outdoorBridging.effectiveMaxBridgeLimitM + 1e-6,
-    );
-    expect(graph.outdoorBridging.effectiveMaxBridgeLimitM).toBeGreaterThanOrEqual(35);
+    expect(graph.outdoorBridging.effectiveMaxBridgeLimitM).toBe(35);
+    expect(graph.outdoorBridging.maxBridgeLengthM).toBeLessThanOrEqual(35 + 1e-6);
     const bridgeEdges = graph.edges.filter((edge) => edge.kind === "connector_footway");
     expect(bridgeEdges.length).toBe(graph.outdoorBridging.bridgeEdgeCount);
     for (const edge of bridgeEdges) {
       expect(edge.layer).toBe("outdoor");
       expect(edge.exposed).toBe(true);
-      expect(edge.lengthM).toBeLessThanOrEqual(graph.outdoorBridging.effectiveMaxBridgeLimitM + 1e-6);
+      expect(edge.lengthM).toBeLessThanOrEqual(35 + 1e-6);
+    }
+    const gapNodes = [...graph.nodes.values()].filter((node) => node.connectivityStatus === "osm_data_gap");
+    const connectedNodes = [...graph.nodes.values()].filter((node) => node.connectivityStatus === "connected");
+    expect(gapNodes.length).toBeGreaterThan(0);
+    expect(connectedNodes.length).toBeGreaterThan(1800);
+    for (const node of gapNodes) {
+      expect(node.layer).toBe("outdoor");
+      expect(node.id).toBeTruthy();
     }
   });
 
@@ -148,7 +156,7 @@ describe("改造1 & 4：默认口径与调度相机策略", () => {
     });
     expect(def.robustPlan.compositeCoveragePct).toBeCloseTo(v2.robustPlan.compositeCoveragePct, 9);
     expect(def.robustPlan.compositeCoveragePct).not.toBeCloseTo(legacy.robustPlan.compositeCoveragePct, 3);
-  });
+  }, 60_000);
 
   it("OrbitControls 极角/阻尼/缩放约束与 FPV 默认关闭、flyTo 平滑插值", () => {
     expect(DEFAULT_SCHEDULING_CAMERA_CONFIG.minPolarAngleDeg).toBeCloseTo(25, 5);

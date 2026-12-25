@@ -1,407 +1,225 @@
-import { expect, test, type Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
-const FORBIDDEN_TERMS = /覆盖率|pp|蒙特卡洛|2D|3D|最优|基线|节点|预设|MCLP|Mulberry32|WORLD|SCREEN/;
+import { clickStep, expect, openApp, test } from "./support";
 
-async function waitStoryReady(page: Page): Promise<void> {
-  await page.goto("/#classic");
-  await expect(page.locator("#story-screen")).toBeVisible();
-  await expect(page.locator("#story-time")).toHaveText("4 分 12 秒");
-  await page.evaluate(async () => {
-    await document.fonts?.ready;
-    await new Promise<void>((resolve) => {
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-    });
-  });
+interface Rect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
-interface StoryTransform {
-  scale: number;
-  panX: number;
-  panY: number;
-  boxX: number;
-  boxY: number;
-}
-
-async function readStoryTransform(page: Page): Promise<StoryTransform> {
-  const data = await page.locator("#story-canvas").evaluate((el) => {
-    const canvas = el as HTMLCanvasElement;
-    return {
-      scale: canvas.dataset.scale ?? "",
-      panX: canvas.dataset.panX ?? "",
-      panY: canvas.dataset.panY ?? "",
-    };
-  });
-  const box = await page.locator("#story-canvas").boundingBox();
+async function boxOf(locator: Locator, name: string): Promise<Rect> {
+  const box = await locator.boundingBox();
   if (!box) {
-    throw new Error("Story canvas not laid out");
+    throw new Error(`${name} 未完成布局`);
   }
-  return {
-    scale: Number(data.scale),
-    panX: Number(data.panX),
-    panY: Number(data.panY),
-    boxX: box.x,
-    boxY: box.y,
-  };
+  return box;
 }
 
-/** 把世界坐标换算成客户端坐标，再按住红点拖动到目标位置。 */
-async function dragDotToWorld(page: Page, worldX: number, worldY: number): Promise<number> {
-  const canvas = page.locator("#story-canvas");
-  const dot = await canvas.evaluate((el) => {
-    const c = el as HTMLCanvasElement;
-    return { x: Number(c.dataset.dotX), y: Number(c.dataset.dotY) };
-  });
-  const t = await readStoryTransform(page);
-  const fromX = t.boxX + dot.x;
-  const fromY = t.boxY + dot.y;
-  const toX = t.boxX + worldX * t.scale + t.panX;
-  const toY = t.boxY + worldY * t.scale + t.panY;
-
-  await page.mouse.move(fromX, fromY);
-  await page.mouse.down();
-  const startedAt = Date.now();
-  await page.mouse.move(toX, toY, { steps: 8 });
-  await page.mouse.up();
-  return startedAt;
+function overlaps(a: Rect, b: Rect): boolean {
+  return (
+    a.x < b.x + b.width &&
+    a.x + a.width > b.x &&
+    a.y < b.y + b.height &&
+    a.y + a.height > b.y
+  );
 }
 
-/** 拖动当前楼层上的蓝色 AED 到目标世界坐标。 */
-async function dragAedToWorld(
-  page: Page,
-  aedIndex: number,
-  worldX: number,
-  worldY: number,
-): Promise<void> {
-  const canvas = page.locator("#story-canvas");
-  const positions = await canvas.evaluate((el) => {
-    const c = el as HTMLCanvasElement;
-    return JSON.parse(c.dataset.aedPositions ?? "[]") as Array<{
-      index: number;
-      x: number;
-      y: number;
-    }>;
-  });
-  const marker = positions.find((item) => item.index === aedIndex) ?? positions[0];
-  if (!marker) {
-    throw new Error("No AED marker on story canvas");
+async function assertPanelsDisjoint(page: Page): Promise<void> {
+  const header = await boxOf(page.locator("header"), "header");
+  const main = await boxOf(page.locator("main"), "main");
+  const time = await boxOf(page.locator("#time"), "time");
+  const aside = await boxOf(page.locator("aside"), "aside");
+  const panels: Array<[string, Rect]> = [
+    ["header", header],
+    ["main", main],
+    ["time", time],
+    ["aside", aside],
+  ];
+  for (let i = 0; i < panels.length; i += 1) {
+    for (let j = i + 1; j < panels.length; j += 1) {
+      expect(
+        overlaps(panels[i][1], panels[j][1]),
+        `${panels[i][0]} 与 ${panels[j][0]} 不应重叠`,
+      ).toBe(false);
+    }
   }
-  const t = await readStoryTransform(page);
-  const fromX = t.boxX + marker.x;
-  const fromY = t.boxY + marker.y;
-  const toX = t.boxX + worldX * t.scale + t.panX;
-  const toY = t.boxY + worldY * t.scale + t.panY;
-  await page.mouse.move(fromX, fromY);
-  await page.mouse.down();
-  await page.mouse.move(toX, toY, { steps: 10 });
-  await page.mouse.up();
 }
 
-test.describe("首屏故事视图：实景蓝图 + 假安全圈 + 真实奔跑动线", () => {
-  test("首屏只有到达秒数与判词，右侧叙事卡三块，不露出内部术语与第二层", async ({
+test.describe("AED-Net 一镜到底界面层级与响应式", () => {
+  test("首屏只有单画布与三步工作流，底部导演条已取消，30 秒演示与高级抽屉分居右上 / 右下", async ({
     page,
   }) => {
-    await waitStoryReady(page);
+    const externalRequests: string[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (url.protocol === "data:" || url.protocol === "blob:") {
+        return;
+      }
+      if (url.hostname !== "127.0.0.1" && url.hostname !== "localhost") {
+        externalRequests.push(request.url());
+      }
+    });
 
-    await expect(page.locator(".story-lede")).toHaveText(
-      "校园里有人倒下，AED 能不能在黄金四分钟内送到。",
-    );
-    await expect(page.locator("#story-time")).toHaveText("4 分 12 秒");
-    await expect(page.locator("#story-time")).toHaveAttribute("data-state", "late");
-    await expect(page.locator("#story-verdict")).toHaveText("黄金四分钟，已经过了。");
-    await expect(page.locator("#story-verdict")).toHaveClass(/is-late/);
-    await expect(page.locator("#story-planar")).toHaveText("平面地图 100%");
-    await expect(page.locator("#story-real-headline")).toHaveText("真实 4 分钟内仅 51.53%");
-    await expect(page.locator("#story-mc-note")).toHaveText("模拟 500 次突发倒地，259 次来不及");
-    await expect(page.locator("#story-result")).toBeHidden();
-    await expect(page.locator("#story-rearrange")).toHaveText("不加钱重排这 2 台");
-    await expect(page.locator("#story-reset")).toBeHidden();
-    await expect(page.locator("#open-engineer")).toHaveText("查看算法与改造明细 →");
+    await openApp(page);
 
-    // 场景切换三句人话 + 灰色原副标
-    const tabs = page.locator(".story-scenario-tab");
-    await expect(tabs).toHaveCount(3);
-    await expect(tabs.nth(0)).toContainText("围墙校园");
-    await expect(tabs.nth(0)).toContainText("教学楼+围墙操场");
-    await expect(tabs.nth(1)).toContainText("无电梯老小区");
-    await expect(tabs.nth(1)).toContainText("无电梯老旧社区");
-    await expect(tabs.nth(2)).toContainText("晚间锁门综合体");
-    await expect(tabs.nth(2)).toContainText("晚间门禁综合体");
-    await expect(tabs.nth(0)).toHaveClass(/is-active/);
-
-    const storyText = await page.locator("#story-screen").innerText();
-    expect(storyText).not.toMatch(FORBIDDEN_TERMS);
-
-    // 第二层整体隐藏在首屏之下：约束输入、导出、导入、预设切换、指标与画布都不可见
-    for (const selector of [
+    await expect(page.locator("canvas")).toHaveCount(1);
+    for (const legacySelector of [
+      "#story-screen",
+      "#app-shell",
+      "#open-engineer",
+      "#blueprint-canvas",
+      "#metrics-panel",
+      "#preset-tabs",
       "#constraint-input",
-      "#export-png",
       "#export-worklist",
       "#import-scene",
-      "#preset-tabs",
-      "#metrics-panel",
-      "#left-rail",
-      "#blueprint-canvas",
-      "#back-to-story",
+      "#boot-screen",
     ]) {
-      await expect(page.locator(selector)).toBeHidden();
+      await expect(page.locator(legacySelector)).toHaveCount(0);
     }
-    await expect(page.locator("#app-shell")).toHaveAttribute("inert", "");
-    await expect(page.locator("#app-shell")).toHaveAttribute("aria-hidden", "true");
+
+    // 取消常驻底部导演条（footer 移除）
+    await expect(page.locator("footer")).toHaveCount(0);
+
+    await expect(page.locator("header strong")).toContainText("AED-Net");
+    await expect(page.locator("header select#campus")).toBeVisible();
+    await expect(page.locator("nav button")).toHaveCount(3);
+    await expect(page.locator('nav button[data-do="s1"]')).toContainText("查盲区");
+    await expect(page.locator('nav button[data-do="s2"]')).toContainText("定方案");
+    await expect(page.locator('nav button[data-do="s3"]')).toContainText("导出用");
+
+    // 右上角 30 秒演示
+    const viewport = page.viewportSize();
+    expect(viewport).not.toBeNull();
+    const demo = page.locator("#demo");
+    await expect(demo).toContainText("30 秒演示");
+    await expect(page.locator("header #demo")).toHaveCount(1);
+    const demoScreenBox = await boxOf(demo, "demo");
+    const headerBox = await boxOf(page.locator("header"), "header");
+    expect(demoScreenBox.x).toBeGreaterThan(viewport!.width - 320);
+    expect(demoScreenBox.y).toBeGreaterThanOrEqual(headerBox.y);
+    expect(demoScreenBox.y + demoScreenBox.height).toBeLessThanOrEqual(
+      headerBox.y + headerBox.height,
+    );
+
+    // 右下角高级验证抽屉入口
+    const expert = page.locator("#expert");
+    await expect(expert).toContainText("计算依据与高级验证");
+    await expect(page.locator("aside #expert")).toHaveCount(1);
+    const expertBox = await boxOf(expert, "expert");
+    expect(expertBox.x).toBeGreaterThan(viewport!.width - 320);
+    expect(expertBox.x + expertBox.width).toBeLessThanOrEqual(viewport!.width);
+    expect(expertBox.y).toBeGreaterThan(viewport!.height * 0.55);
+    expect(expertBox.y + expertBox.height).toBeLessThanOrEqual(viewport!.height);
+
+    // 底部时段条含四时段 + 雨雪开关
+    for (const label of ["早八上课", "午晚就餐", "傍晚运动", "深夜", "雨雪天"]) {
+      await expect(page.locator("#time")).toContainText(label);
+    }
+    await expect(page.locator("#time button")).toHaveCount(5);
+    await expect(page.locator("#time button.on")).toHaveCount(1);
+    await expect(page.locator("aside button")).toHaveCount(4);
+
+    expect(externalRequests).toEqual([]);
   });
 
-  test("真实奔跑动线的分段来自内核：开箱 30s / 绕墙 / 奔跑 / 返回，分段之和严格等于 252s", async ({
+  test("桌面 1920×1080 / 1440×900 与移动 390×844：操作卡、时段条、导航互不遮挡", async ({
     page,
   }) => {
-    await waitStoryReady(page);
-    const data = await page.locator("#story-canvas").evaluate((el) => {
-      const c = el as HTMLCanvasElement;
-      return {
-        segments: JSON.parse(c.dataset.segments ?? "[]") as Array<{
-          leg: string;
-          kind: string;
-          label: string;
-          seconds: number;
-        }>,
-        sum: Number(c.dataset.segmentSum),
-        offFloor: c.dataset.offFloorAed,
-      };
-    });
-    const sum = data.segments.reduce((acc, seg) => acc + seg.seconds, 0);
-    expect(sum).toBe(252);
-    expect(data.sum).toBe(252);
-    const labels = data.segments.map((seg) => seg.label);
-    expect(labels).toContain("开箱 30s");
-    expect(labels).toContain("绕墙 11s");
-    expect(labels).toContain("奔跑 100s");
-    expect(labels).toContain("返回 100s");
-    const prep = data.segments.find((seg) => seg.leg === "prep");
-    expect(prep?.seconds).toBe(30);
-    // 默认落点最近的是同层 AED（教学楼 1 层西侧楼梯口）
-    expect(data.offFloor).toBe("false");
+    await openApp(page);
+    await assertPanelsDisjoint(page);
+
+    const viewport = page.viewportSize();
+    if (viewport && viewport.width > 1200) {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.waitForTimeout(500);
+      await assertPanelsDisjoint(page);
+      await expect(page.locator("#demo")).toBeVisible();
+      await expect(page.locator("#expert")).toBeVisible();
+    }
+
+    // 小屏：操作卡在底部时段条上方，高级抽屉在操作卡右上方，均不越界
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(500);
+    await expect(page.locator("header")).toBeVisible();
+    await expect(page.locator("main")).toBeVisible();
+    await expect(page.locator("#time")).toBeVisible();
+    await expect(page.locator("aside")).toBeVisible();
+    await expect(page.locator("footer")).toHaveCount(0);
+    await assertPanelsDisjoint(page);
+
+    const header = await boxOf(page.locator("header"), "header");
+    const main = await boxOf(page.locator("main"), "main");
+    const time = await boxOf(page.locator("#time"), "time");
+    const aside = await boxOf(page.locator("aside"), "aside");
+    for (const [name, rect] of [
+      ["header", header],
+      ["main", main],
+      ["time", time],
+      ["aside", aside],
+    ] as Array<[string, Rect]>) {
+      expect(rect.x, `${name} 不应超出左边界`).toBeGreaterThanOrEqual(0);
+      expect(rect.y, `${name} 不应超出上边界`).toBeGreaterThanOrEqual(0);
+      expect(rect.x + rect.width, `${name} 不应超出右边界`).toBeLessThanOrEqual(391);
+      expect(rect.y + rect.height, `${name} 不应超出下边界`).toBeLessThanOrEqual(845);
+    }
+    expect(main.y, "操作卡不应压住顶栏").toBeGreaterThan(header.y + header.height);
+    expect(time.y, "时段条应位于底部且不压住操作卡").toBeGreaterThan(main.y);
+    expect(aside.y + aside.height, "抽屉入口应位于操作卡上方").toBeLessThanOrEqual(main.y);
   });
 
-  test("拖动红点实时重算：1 分 50 秒来得及、5 分钟来不及、30 秒来得及", async ({ page }) => {
-    await waitStoryReady(page);
+  test("三步导航与高级抽屉互斥，场景选择与时段条常驻", async ({ page }) => {
+    await openApp(page);
 
-    // 拖到走廊 x=60：内核 110s -> 1 分 50 秒
-    await dragDotToWorld(page, 60, 0);
-    await expect(page.locator("#story-time")).toHaveText("1 分 50 秒");
-    await expect(page.locator("#story-verdict")).toHaveText("黄金四分钟，还来得及。");
-    await expect(page.locator("#story-verdict")).toHaveClass(/is-ok/);
-    await expect(page.locator("#story-time")).toHaveAttribute("data-state", "ok");
-    await expect(page.locator("#story-time")).toHaveAttribute("data-seconds", "110");
+    await clickStep(page, 2);
+    await expect(page.locator('nav button[data-do="s2"]')).toHaveClass(/\bon\b/);
+    await expect(page.locator('nav button[data-do="s1"]')).not.toHaveClass(/\bon\b/);
+    await expect(page.locator("#campus")).toBeVisible();
+    await expect(page.locator("#time")).toBeVisible();
+    await expect(page.locator("#demo")).toBeVisible();
+    await expect(page.locator("#expert")).toBeVisible();
 
-    // 拖到操场北侧通道：内核 300s -> 5 分 00 秒
-    await dragDotToWorld(page, 150, 37.3);
-    await expect(page.locator("#story-time")).toHaveText("5 分 00 秒");
-    await expect(page.locator("#story-verdict")).toHaveText("黄金四分钟，已经过了。");
-    await expect(page.locator("#story-time")).toHaveAttribute("data-state", "late");
-    await expect(page.locator("#story-time")).toHaveAttribute("data-seconds", "300");
+    await clickStep(page, 3);
+    await expect(page.locator('nav button[data-do="s3"]')).toHaveClass(/\bon\b/);
+    await expect(page.locator("main h2").first()).toHaveText("后勤立项 · 布点建议单");
 
-    // 拖回 AED 所在位置：内核 30s -> 30 秒
-    await dragDotToWorld(page, 0, 0);
-    await expect(page.locator("#story-time")).toHaveText("30 秒");
-    await expect(page.locator("#story-verdict")).toHaveText("黄金四分钟，还来得及。");
-    await expect(page.locator("#story-time")).toHaveAttribute("data-seconds", "30");
+    // 打开抽屉：步骤高亮全部让位，标题变为计算依据
+    await page.locator("#expert").dispatchEvent("click");
+    await expect(page.locator("main h2")).toHaveText("计算依据与高级验证");
+    await expect(page.locator("nav button.on")).toHaveCount(0);
+    await expect(page.locator("#campus")).toBeVisible();
+    await expect(page.locator("#time")).toBeVisible();
+
+    // 点击步骤按钮即退出抽屉并切到对应步骤
+    await clickStep(page, 1);
+    await expect(page.locator("main h1")).toHaveText("四分钟能取回吗？");
+    await expect(page.locator('nav button[data-do="s1"]')).toHaveClass(/\bon\b/);
+    await expect(page.locator("main")).not.toContainText("计算依据与高级验证");
   });
 
-  test("按住红点拖动过程中秒数与判词在 1 秒内持续更新", async ({ page }) => {
-    await waitStoryReady(page);
-    const dot = await page.locator("#story-canvas").evaluate((el) => {
-      const c = el as HTMLCanvasElement;
-      return { x: Number(c.dataset.dotX), y: Number(c.dataset.dotY) };
-    });
-    const t = await readStoryTransform(page);
-    const fromX = t.boxX + dot.x;
-    const fromY = t.boxY + dot.y;
-    const toX = t.boxX + 60 * t.scale + t.panX;
-    const toY = t.boxY + 0 * t.scale + t.panY;
+  test("右上角 30 秒演示：进入演示态、自动推进场景与再次点击停止", async ({ page }) => {
+    await openApp(page);
+    await expect(page.locator('#time button[data-do="morning"]')).toHaveClass(/\bon\b/);
 
-    await page.mouse.move(fromX, fromY);
-    await page.mouse.down();
-    const startedAt = Date.now();
-    await page.mouse.move((fromX + toX) / 2, (fromY + toY) / 2, { steps: 4 });
-    await expect(page.locator("#story-time")).not.toHaveText("4 分 12 秒");
-    await page.mouse.move(toX, toY, { steps: 4 });
-    await expect(page.locator("#story-time")).toHaveText("1 分 50 秒");
-    const elapsed = Date.now() - startedAt;
-    await page.mouse.up();
-    expect(elapsed).toBeLessThan(1000);
+    const demo = page.locator("#demo");
+    await expect(demo).toContainText("30 秒演示");
+    await demo.dispatchEvent("click");
+    await expect(demo).toHaveClass(/\bon\b/);
+    await expect(demo).toContainText(/退出演示 · \d+ 秒/);
+    await expect(page.locator("main")).toContainText("模拟演示 · 不改变台账");
 
-    const world = await page.locator("#story-canvas").evaluate((el) => {
-      const c = el as HTMLCanvasElement;
-      return { x: Number(c.dataset.worldX), y: Number(c.dataset.worldY) };
-    });
-    expect(world.x).toBeCloseTo(60, 1);
-    expect(world.y).toBeCloseTo(0, 1);
-  });
+    await expect
+      .poll(async () => page.locator("#time button.on").getAttribute("data-do"), {
+        timeout: 20_000,
+      })
+      .not.toBe("morning");
 
-  test("拖动蓝色 AED 到操场入口：覆盖率与来不及次数实时变化，恢复原方案回到基线", async ({
-    page,
-  }) => {
-    await waitStoryReady(page);
-    // 默认楼层上可见的 AED 是 A2（教学楼 1 层西侧楼梯口）
-    await dragAedToWorld(page, 1, 60, 55);
-    await expect(page.locator("#story-real-headline")).toHaveText("真实 4 分钟内仅 65.76%");
-    await expect(page.locator("#story-mc-note")).toHaveText("模拟 500 次突发倒地，157 次来不及");
-    await expect(page.locator("#story-reset")).toBeVisible();
-    const deployed = await page.locator("#story-canvas").evaluate((el) => {
-      return JSON.parse((el as HTMLCanvasElement).dataset.deployed ?? "[]") as string[];
-    });
-    expect(deployed).toEqual(["TB_F6_X75", "PG_X60_Y55"]);
-
-    await page.locator("#story-reset").click();
-    await expect(page.locator("#story-real-headline")).toHaveText("真实 4 分钟内仅 51.53%");
-    await expect(page.locator("#story-mc-note")).toHaveText("模拟 500 次突发倒地，259 次来不及");
-    await expect(page.locator("#story-reset")).toBeHidden();
-  });
-
-  test("点不加钱重排这 2 台：AED 移到最优两处，结果变成 86.24% 多救 191 次", async ({
-    page,
-  }) => {
-    await waitStoryReady(page);
-    await page.locator("#story-rearrange").click();
-    await expect(page.locator("#story-result")).toBeVisible();
-    await expect(page.locator("#story-result")).toHaveText(
-      "86.24%（+34.71%）｜500 次模拟多救下 191 次",
-    );
-    await expect(page.locator("#story-real-headline")).toBeHidden();
-    await expect(page.locator("#story-mc-note")).toBeHidden();
-    await expect(page.locator("#story-rearrange")).toBeDisabled();
-    await expect(page.locator("#story-rearrange")).toHaveText("已重排 · 还是这 2 台");
-    await expect(page.locator("#story-reset")).toBeVisible();
-    await expect(page.locator("#story-time")).toHaveText("1 分 52 秒");
-    await expect(page.locator("#story-verdict")).toHaveText("黄金四分钟，还来得及。");
-
-    const state = await page.locator("#story-canvas").evaluate((el) => {
-      const c = el as HTMLCanvasElement;
-      return {
-        rearranged: c.dataset.rearranged,
-        deployed: JSON.parse(c.dataset.deployed ?? "[]") as string[],
-        segments: JSON.parse(c.dataset.segments ?? "[]") as Array<{ label: string; seconds: number }>,
-      };
-    });
-    expect(state.rearranged).toBe("true");
-    expect(state.deployed).toEqual(["TB_F3_X150", "PG_X60_Y55"]);
-    expect(state.segments.reduce((acc, seg) => acc + seg.seconds, 0)).toBe(112);
-    const labels = state.segments.map((seg) => seg.label);
-    expect(labels).toContain("上楼 36s");
-    expect(labels).toContain("开箱 30s");
-    expect(labels).toContain("下楼 24s");
-
-    // 等重排动画完成后再恢复原方案
-    await page.waitForTimeout(700);
-    await page.locator("#story-reset").click();
-    await expect(page.locator("#story-time")).toHaveText("4 分 12 秒");
-    await expect(page.locator("#story-real-headline")).toHaveText("真实 4 分钟内仅 51.53%");
-    await expect(page.locator("#story-result")).toBeHidden();
-  });
-
-  test("切换到晚间锁门综合体：6 分 20 秒来不及，重排后 100% 多救 220 次", async ({ page }) => {
-    await waitStoryReady(page);
-    await page.locator('.story-scenario-tab[data-preset-id="preset_3"]').click();
-    await expect(page.locator('.story-scenario-tab[data-preset-id="preset_3"]')).toHaveClass(
-      /is-active/,
-    );
-    await expect(page.locator("#story-real-headline")).toHaveText("真实 4 分钟内仅 53.85%");
-    await expect(page.locator("#story-mc-note")).toHaveText("模拟 500 次突发倒地，234 次来不及");
-    await expect(page.locator("#story-time")).toHaveText("6 分 20 秒");
-    await expect(page.locator("#story-verdict")).toHaveText("黄金四分钟，已经过了。");
-    await expect(page.locator("#story-plan-caption")).toContainText("晚间锁门综合体");
-    await expect(page.locator("#story-plan-caption")).toContainText("2F");
-
-    const labels = await page.locator("#story-canvas").evaluate((el) => {
-      const c = el as HTMLCanvasElement;
-      return (JSON.parse(c.dataset.segments ?? "[]") as Array<{ label: string }>).map(
-        (seg) => seg.label,
-      );
-    });
-    expect(labels).toContain("下楼 12s");
-    expect(labels).toContain("开箱 30s");
-    expect(labels).toContain("爬楼 18s");
-
-    await page.locator("#story-rearrange").click();
-    await expect(page.locator("#story-result")).toHaveText(
-      "100%（+46.15%）｜500 次模拟多救下 220 次",
-    );
-    await expect(page.locator("#story-time")).toHaveText("3 分 40 秒");
-    await expect(page.locator("#story-verdict")).toHaveText("黄金四分钟，还来得及。");
-
-    // 切到无电梯老小区，再切回围墙校园
-    await page.locator('.story-scenario-tab[data-preset-id="preset_2"]').click();
-    await expect(page.locator("#story-real-headline")).toHaveText("真实 4 分钟内仅 64.65%");
-    await expect(page.locator("#story-mc-note")).toHaveText("模拟 500 次突发倒地，149 次来不及");
-    await expect(page.locator("#story-time")).toHaveText("2 分 30 秒");
-    await page.locator('.story-scenario-tab[data-preset-id="preset_1"]').click();
-    await expect(page.locator("#story-time")).toHaveText("4 分 12 秒");
-    await expect(page.locator("#story-real-headline")).toHaveText("真实 4 分钟内仅 51.53%");
-  });
-
-  test("查看算法与改造明细：第二层数字完整保留，可导出并复制/打印后勤改造单，返回首屏", async ({
-    page,
-  }) => {
-    await waitStoryReady(page);
-    await page.locator("#open-engineer").click();
-    await expect(page.locator("#story-screen")).toBeHidden();
-    await expect(page.locator("#app-shell")).not.toHaveAttribute("inert", "");
-    await expect(page.locator("#metric-optimal3d")).toHaveText("86.24%");
-    await expect(page.locator("#metric-planar2d")).toHaveText("100.00%");
-    await expect(page.locator("#metric-current3d")).toHaveText("51.53%");
-    await expect(page.locator("#constraint-input")).toBeVisible();
-    await expect(page.locator("#export-png")).toBeVisible();
-    await expect(page.locator("#export-worklist")).toBeVisible();
-    await expect(page.locator("#import-scene")).toBeVisible();
-    await expect(page.locator("#preset-tabs")).toBeVisible();
-    await expect(page.locator("#back-to-story")).toBeVisible();
-
-    const shellText = await page.locator("#app-shell").innerText();
-    expect(shellText).toContain("+34.71pp");
-    expect(shellText).toContain("48.20% (241/500)");
-    expect(shellText).toContain("86.40% (432/500)");
-    expect(shellText).toContain("教学楼 3 层楼梯口");
-    expect(shellText).toContain("操场入口");
-    expect(shellText).toContain("TB_F3_X150");
-    expect(shellText).toContain("PG_X60_Y55");
-
-    // 导出后勤点位改造单
-    await page.locator("#export-worklist").click();
-    await expect(page.locator("#worklist-modal")).toBeVisible();
-    const worklist = await page.locator("#worklist-text").innerText();
-    expect(worklist).toContain("AED 点位改造单");
-    expect(worklist).toContain("围墙校园");
-    expect(worklist).toContain("不加设备，仍用 2 台");
-    expect(worklist).toContain("平面地图显示 100.00%");
-    expect(worklist).toContain("51.53%");
-    expect(worklist).toContain("259 次来不及");
-    expect(worklist).toContain(
-      "把 A1 从 教学楼 6 层中部（TB_F6_X75 · F6）移到 教学楼 3 层楼梯口（TB_F3_X150 · F3）",
-    );
-    expect(worklist).toContain(
-      "把 A2 从 教学楼 1 层西侧楼梯口（TB_F1_X0 · F1）移到 操场入口（PG_X60_Y55 · F1）",
-    );
-    expect(worklist).toContain("从 51.53% 变成 86.24%");
-    expect(worklist).toContain("多救下 191 次");
-
-    await page.locator("#worklist-copy").click();
-    await expect(page.locator("#worklist-status")).toContainText("复制");
-
-    await page.evaluate(() => {
-      const w = window as unknown as { __printed?: number };
-      w.__printed = 0;
-      window.print = () => {
-        w.__printed = (w.__printed ?? 0) + 1;
-      };
-    });
-    await page.locator("#worklist-print").click();
-    const printed = await page.evaluate(() => (window as unknown as { __printed?: number }).__printed);
-    expect(printed).toBe(1);
-
-    await page.keyboard.press("Escape");
-    await expect(page.locator("#worklist-modal")).toBeHidden();
-
-    await page.locator("#back-to-story").click();
-    await expect(page.locator("#story-screen")).toBeVisible();
-    await expect(page.locator("#story-time")).toHaveText("4 分 12 秒");
-    await expect(page.locator("#app-shell")).toHaveAttribute("inert", "");
+    await demo.dispatchEvent("click");
+    await expect(demo).not.toHaveClass(/\bon\b/);
+    await expect(demo).toContainText("30 秒演示");
+    await expect(page.locator("main h1")).toHaveText("四分钟能取回吗？");
+    await expect(page.locator('#time button[data-do="morning"]')).toHaveClass(/\bon\b/);
   });
 });

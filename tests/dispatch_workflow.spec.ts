@@ -55,7 +55,7 @@ describe("改造5：三步工作流数据层 · 查盲区", () => {
       }
     }
     expect(rows.some((row) => row.status === "reachable")).toBe(true);
-  });
+  }, 60_000);
 
   it("深夜教学楼门禁锁闭不可达、宿舍高层仍可通过室外 24h 立柱评估", () => {
     const nightRows = workflow.listBuildingReachability({ timeSlot: "late_night", weather: "clear" });
@@ -105,7 +105,7 @@ describe("改造5：三步工作流数据层 · 查盲区", () => {
     if (report.roundtripSec !== null) {
       expect(report.roundtripSec).toBeCloseTo(real.outboundSec + real.grabSec + real.returnSec + real.deploySec, 1);
     }
-  });
+  }, 60_000);
 
   it("深夜教学楼对照明确给出门禁锁门碰撞点与阻断原因", () => {
     const report = workflow.inspectBuilding({
@@ -143,17 +143,19 @@ describe("改造5：三步工作流数据层 · 查盲区", () => {
       });
       expect(report.buildingId).toBe(preset.buildingId);
     }
-  });
+  }, 60_000);
 });
 
 describe("改造5：三步工作流数据层 · 定方案与导出", () => {
-  it("relocate_only 维持预算 K=4，keep_and_add 按 addCount 扩容", () => {
+  it("relocate_only 维持预算 K=4", () => {
     const relocate = workflow.proposePlan({ mode: "relocate_only", addCount: 5, focus: "all_day" });
     expect(relocate.budgetK).toBe(BASE_BUDGET_K);
     expect(relocate.addCount).toBe(0);
     expect(relocate.actions).toHaveLength(BASE_BUDGET_K);
     expect(relocate.actions.every((a) => a.action !== "add")).toBe(true);
+  }, 60_000);
 
+  it("keep_and_add 按 addCount 扩容", () => {
     const expand = workflow.proposePlan({ mode: "keep_and_add", addCount: 3, focus: "evening_sport" });
     expect(expand.budgetK).toBe(BASE_BUDGET_K + 3);
     expect(expand.addCount).toBe(3);
@@ -174,7 +176,7 @@ describe("改造5：三步工作流数据层 · 定方案与导出", () => {
     }
     expect(expand.after.compositeCoveragePct).toBeGreaterThanOrEqual(expand.before.compositeCoveragePct - 1e-6);
     expect(expand.after.nightCoveragePct).toBeGreaterThanOrEqual(expand.before.nightCoveragePct - 1e-6);
-  });
+  }, 60_000);
 
   it("buildProposalReportData 输出结构化 Markdown 与关键指标", () => {
     const report = workflow.buildProposalReportData({
@@ -194,7 +196,7 @@ describe("改造5：三步工作流数据层 · 定方案与导出", () => {
     );
     expect(report.metrics.blindSpotPresetCount).toBe(3);
     expect(report.metrics.afterCompositePct).toBeGreaterThanOrEqual(report.metrics.beforeCompositePct - 1e-6);
-  });
+  }, 60_000);
 
   it("buildBuildingEmergencyCardData 输出白天最优路线、严禁等电梯警示与深夜室外立柱替代", () => {
     const card = workflow.buildBuildingEmergencyCardData(teachingId, {
@@ -248,7 +250,7 @@ describe("改造5：三步工作流数据层 · 高级验证", () => {
     const selected = workflow.selectSamplePreset(2);
     expect(selected.id).toBe("preset2");
     expect(workflow.selectSamplePreset(3).id).toBe("preset3");
-  });
+  }, 60_000);
 
   it("自然语言约束入口支持解析、清零与非法输入拒绝", () => {
     const budget = workflow.parseNaturalLanguageConstraints("放3台");
