@@ -1,0 +1,9 @@
+node_modules/
+dist/
+dist-single/
+.cache/
+test-results/
+verify_shots/
+.shots/
+.screenshots/
+public/tiles/
